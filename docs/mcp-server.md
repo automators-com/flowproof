@@ -94,10 +94,18 @@ gave one); pass `--force` to remove a different one. The skill files stay.
 ## Claude Code plugin
 
 In Claude Code you can install flowproof as a plugin instead, once for every
-project:
+project. Run these one at a time. Pasted together, the second line ends up in
+the marketplace prompt and Claude Code rejects it as an invalid `owner/repo`.
+First add the marketplace:
 
 ```text
 /plugin marketplace add automators-com/flowproof
+```
+
+When it reports the marketplace was added, install the plugin and choose
+**Install for you (user scope)**:
+
+```text
 /plugin install flowproof@flowproof
 ```
 
