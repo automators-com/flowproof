@@ -333,8 +333,10 @@ already follows.
   the step unchanged. Today it carries `fingerprint`, with optional `kind`
   (web: tag plus input type or role; SAP: control type), `name` (the `name`
   attribute, or SAP's technical name), `label`, `title` (page title, or the
-  active SAP window's caption) and `app` (origin, or transaction code), each
-  capped at 80 characters. Labels, never values: a field that contains a
+  active SAP window's caption), `app` (origin, or transaction code) and, on
+  the web, `ui5_type` (the SAPUI5 control class, such as
+  `sap.m.GenericTile`, when the target is that control's root element; a
+  dotted class name, nothing else), each capped at 80 characters. Labels, never values: a field that contains a
   value one of the flow's `${VAR}` references resolves to is dropped at
   record time, not stored. The web adapter fills it for plain targets (not
   cells, scoped containers or frames), reading visible text only from

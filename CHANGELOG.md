@@ -6,6 +6,14 @@ together).
 
 ## Unreleased
 
+- **A Fiori control's step names its UI5 class.** On a SAPUI5 page, a
+  control's root element is typed by the control, not by its tag: a launchpad
+  tile renders as `<a role="link">`, yet Tosca drives it as the tile's Button
+  and finds no Link there. When a step's target is a UI5 control's root
+  element, `observed.fingerprint` now carries `ui5_type` (for example
+  `sap.m.GenericTile`), so exporters can type it the way those tools do
+  (#912). It is a class name, never a value, and absent everywhere else.
+
 ## 0.26.0
 
 - **`flowproof mcp install --codex` registers the server with Codex.** Codex

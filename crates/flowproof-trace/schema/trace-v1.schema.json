@@ -469,7 +469,13 @@
         "name": { "type": "string", "maxLength": 80 },
         "label": { "type": "string", "maxLength": 80 },
         "title": { "type": "string", "maxLength": 80 },
-        "app": { "type": "string", "maxLength": 80 }
+        "app": { "type": "string", "maxLength": 80 },
+        "ui5_type": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*$",
+          "description": "Web: the SAPUI5 control class when the target is a UI5 control's root element, e.g. sap.m.GenericTile."
+        }
       }
     },
     "repeat": {

@@ -606,6 +606,7 @@ fn observed(
         &mut fingerprint.label,
         &mut fingerprint.title,
         &mut fingerprint.app,
+        &mut fingerprint.ui5_type,
     ];
     for field in fields {
         let leaks = field

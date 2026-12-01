@@ -963,8 +963,26 @@ const FINGERPRINT_JS: &str = r#"function() {
     const label = (el.labels && el.labels[0] && el.labels[0].innerText)
         || el.getAttribute('aria-label') || el.getAttribute('placeholder')
         || (labelled ? el.innerText : '') || '';
+    // A UI5 control's root element carries `data-sap-ui`; the control
+    // registry names its class. Read from the element's own window, so a
+    // UI5 app inside a frame is asked about its own controls.
+    let ui5Type = '';
+    const win = el.ownerDocument && el.ownerDocument.defaultView;
+    const ui5 = win && win.sap && win.sap.ui;
+    if (ui5 && el.id && el.hasAttribute('data-sap-ui')) {
+        try {
+            const Element = typeof ui5.require === 'function' && ui5.require('sap/ui/core/Element');
+            const control = Element && typeof Element.getElementById === 'function'
+                ? Element.getElementById(el.id)
+                : typeof ui5.getCore === 'function' && ui5.getCore().byId(el.id);
+            if (control && typeof control.getDomRef === 'function' && control.getDomRef() === el) {
+                ui5Type = String(control.getMetadata().getName() || '');
+            }
+        } catch (e) { ui5Type = ''; }
+    }
     return JSON.stringify({kind, name: el.getAttribute('name') || '',
-        label: label.trim().replace(/\s+/g, ' '), title: document.title, app: location.origin});
+        label: label.trim().replace(/\s+/g, ' '), title: document.title, app: location.origin,
+        ui5_type: ui5Type});
 }"#;
 
 fn ax_node_value_string(node: &serde_json::Value, field: &str) -> Option<String> {
@@ -3487,6 +3505,7 @@ impl AppDriver for WebAppDriver {
             label: field("label"),
             title: field("title"),
             app: field("app"),
+            ui5_type: field("ui5_type"),
         }))
     }
 
