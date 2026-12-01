@@ -457,7 +457,20 @@
       "properties": {
         "fingerprint": {
           "$ref": "#/$defs/fingerprint"
+        },
+        "found_in": {
+          "$ref": "#/$defs/found_in"
         }
+      }
+    },
+    "found_in": {
+      "type": "object",
+      "description": "For a page check: the one control whose text held the expected text when the check passed at record time. A place in the app, never what it showed.",
+      "required": ["id", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^\\S+$" },
+        "kind": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[A-Za-z][A-Za-z0-9_]*$" }
       }
     },
     "fingerprint": {

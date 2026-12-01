@@ -139,6 +139,8 @@ pub struct MockAppDriver {
     pub scrolls: Vec<(Option<String>, String)>,
     /// Element keys passed to `AppDriver::reveal`, in order.
     pub revealed: Vec<String>,
+    /// What `surface_parts` answers: the surface text per control.
+    pub surface_parts: Vec<crate::SurfacePart>,
     /// What `typed_value_arrived` answers (None = cannot tell, the default).
     pub typed_arrived: Option<bool>,
     /// Field key -> the suggestion label `typed_suggestion` offers after a
@@ -567,6 +569,10 @@ impl AppDriver for MockAppDriver {
         self.url
             .clone()
             .ok_or_else(|| DriverError::Uia("mock has no url".into()))
+    }
+
+    fn surface_parts(&mut self) -> Result<Vec<crate::SurfacePart>, DriverError> {
+        Ok(self.surface_parts.clone())
     }
 
     fn surface_text(&mut self) -> Result<String, DriverError> {

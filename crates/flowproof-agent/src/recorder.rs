@@ -619,6 +619,7 @@ fn observed(
     }
     (fingerprint != Default::default()).then_some(flowproof_trace::format::Observed {
         fingerprint: Some(fingerprint),
+        ..Default::default()
     })
 }
 
@@ -3152,6 +3153,30 @@ struct RejectedField {
     descriptor: String,
 }
 
+/// Which control held a page check's text when it passed (#906): the one
+/// surface part the same matcher accepts. `None` when the driver cannot
+/// attribute text to controls, when the text spans controls, or when more
+/// than one control holds it - an exporter needs the control, not a guess.
+fn page_check_found_in<D: AppDriver>(
+    driver: &mut D,
+    wanted: &str,
+    ocr: bool,
+) -> Option<flowproof_trace::format::FoundIn> {
+    let parts = driver.surface_parts().ok()?;
+    let mut holding = parts
+        .iter()
+        .filter(|part| assert_holds(&part.text, wanted, TextMatch::Contains, ocr));
+    let first = holding.next()?;
+    // One control may contribute its text and its tooltip.
+    if holding.any(|part| part.id != first.id) {
+        return None;
+    }
+    Some(flowproof_trace::format::FoundIn {
+        id: first.id.clone(),
+        kind: first.kind.clone(),
+    })
+}
+
 fn rejected_fields<D: AppDriver>(driver: &mut D) -> Result<Vec<RejectedField>, RecordError> {
     let Some(scene) = driver.scene()? else {
         return Ok(Vec::new());
@@ -4303,6 +4328,8 @@ fn record_steps<D: AppDriver, C: ModelClient>(
             // dialog blocks JS synchronously, so the one-shot handler must be
             // in place before the click opens it. The `${VAR}` in a prompt
             // reply resolves here, exactly like TypeText.
+            // Where a page check found its text, once it holds (#906).
+            let mut found_in: Option<flowproof_trace::format::FoundIn> = None;
             let armed_dialog = crate::rules::action_dialog(&action).cloned();
             if let Some(dialog) = &armed_dialog {
                 driver.arm_dialog(crate::rules::dialog_arm(dialog)?)?;
@@ -4924,8 +4951,11 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                             None
                         };
                         if let Some(actual) = &actual {
-                            if assert_holds(actual, &wanted, *matcher, driver.reads_text_by_ocr()?)
-                            {
+                            let ocr = driver.reads_text_by_ocr()?;
+                            if assert_holds(actual, &wanted, *matcher, ocr) {
+                                if selector.is_none() && matches!(matcher, TextMatch::Contains) {
+                                    found_in = page_check_found_in(driver, &wanted, ocr);
+                                }
                                 break;
                             }
                         }
@@ -5292,6 +5322,11 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                 }
             }
             steps.push(step);
+            if let Some(found) = found_in.take() {
+                if let Some(step) = steps.last_mut() {
+                    step.observed.get_or_insert_with(Default::default).found_in = Some(found);
+                }
+            }
             // Harvest record-time hints for a cell target (#58): the
             // column's field and the row's id, so replay can fall back to
             // them if the header text or the anchor changed. Best-effort -
@@ -5328,7 +5363,13 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                     observed_before.or_else(|| driver.fingerprint(&uia).ok().flatten())
                 {
                     if let Some(step) = steps.last_mut() {
-                        step.observed = observed(fingerprint, &fingerprint_secrets);
+                        // Sets the fingerprint only: a page check's
+                        // `found_in` may already be on the step.
+                        if let Some(seen) = observed(fingerprint, &fingerprint_secrets) {
+                            step.observed
+                                .get_or_insert_with(Default::default)
+                                .fingerprint = seen.fingerprint;
+                        }
                     }
                 }
             }
@@ -8545,6 +8586,77 @@ steps:
             .expect("the clicked target is observed");
         assert_eq!(seen.kind.as_deref(), Some("button"));
         assert_eq!(seen.label.as_deref(), Some("Log On"));
+        std::fs::remove_file(&out).ok();
+    }
+
+    /// #906: a page check records the one control that held its text, so
+    /// an exporter can verify that control - and nothing when the text is
+    /// in more than one control, or the driver cannot say.
+    #[test]
+    fn a_page_check_records_the_one_control_that_held_its_text() {
+        let spec = FlowSpec::parse(
+            "name: Found in\napp: web\nurl: https://example.test\nsteps:\n  \
+             - assert: page shows has been saved\n  \
+             - assert: page shows Standard Order\n  \
+             - assert: page shows Overview\n",
+        )
+        .expect("spec parses");
+        let part = |id: &str, kind: &str, text: &str| flowproof_driver::SurfacePart {
+            id: id.into(),
+            kind: kind.into(),
+            text: text.into(),
+        };
+        let mut driver = MockAppDriver::new(&[]);
+        driver.surface_parts = vec![
+            part("wnd[0]", "GuiMainWindow", "Create Standard Order: Overview"),
+            part(
+                "wnd[0]/sbar",
+                "GuiStatusbar",
+                "Standard Order 4711 has been saved",
+            ),
+        ];
+        driver.texts.insert(
+            MockAppDriver::SURFACE.into(),
+            "Create Standard Order: Overview\nStandard Order 4711 has been saved".into(),
+        );
+        let out = std::env::temp_dir().join("flowproof-found-in.trace.jsonl");
+        record(&spec, &mut driver, &out).expect("records");
+        let trace = std::fs::read_to_string(&out).expect("trace written");
+        let steps: Vec<Step> = trace
+            .lines()
+            .skip(1)
+            .map(|l| match TraceLine::parse(l).expect("line parses") {
+                TraceLine::Step(step) => step,
+                TraceLine::Header(_) => panic!("one header"),
+            })
+            .collect();
+        let found = |i: usize| {
+            steps[i]
+                .observed
+                .clone()
+                .and_then(|o| o.found_in)
+                .map(|f| (f.id, f.kind))
+        };
+        assert_eq!(
+            found(0),
+            Some(("wnd[0]/sbar".to_string(), "GuiStatusbar".to_string())),
+            "only the status bar holds it"
+        );
+        assert_eq!(found(1), None, "the title and the status bar both hold it");
+        assert_eq!(
+            found(2),
+            Some(("wnd[0]".to_string(), "GuiMainWindow".to_string())),
+            "the window title"
+        );
+        assert!(
+            steps.iter().all(|s| s
+                .observed
+                .as_ref()
+                .and_then(|o| o.fingerprint.as_ref())
+                .is_none()),
+            "a page check has no target to fingerprint"
+        );
+        assert!(!trace.contains("4711"), "a place, never what it showed");
         std::fs::remove_file(&out).ok();
     }
 

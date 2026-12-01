@@ -227,6 +227,7 @@ impl AppDriver for SurfaceRegistry {
         fn select_options(&mut self, selector: &UiaSelector, values: &[String]) -> Result<(), DriverError>;
         fn click_at(&mut self, selector: &UiaSelector, x_pct: f64, y_pct: f64) -> Result<(), DriverError>;
         fn surface_text(&mut self) -> Result<String, DriverError>;
+        fn surface_parts(&mut self) -> Result<Vec<crate::SurfacePart>, DriverError>;
         fn element_checked(&mut self, selector: &UiaSelector) -> Result<Option<bool>, DriverError>;
         fn set_checked(&mut self, selector: &UiaSelector, checked: bool) -> Result<(), DriverError>;
         fn element_attribute(&mut self, selector: &UiaSelector, name: &str) -> Result<Option<String>, DriverError>;
