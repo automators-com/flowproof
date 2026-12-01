@@ -6,6 +6,24 @@ together).
 
 ## Unreleased
 
+- **A click that leaves the page still records what it clicked.** The
+  recorder notes each target's kind (`button`, `input[text]`, …) under
+  `observed.fingerprint`, but it read the target after the action had run. A
+  click that submits a form or navigates, such as Fiori's "Log On", had taken
+  its own target off the page by then and recorded nothing, so exporters that
+  type controls by kind could not export the step. The fingerprint is now read
+  before the action, and afterwards only when the target appeared while the
+  action waited for it (#910). Replay is unchanged: the fingerprint is never a
+  locator.
+- **Fields inside a frame, table cells and scoped targets note what they
+  are.** The recorder notes each target's kind (`input[text]`, `button`, …)
+  under `observed.fingerprint`, but skipped targets inside a same-origin
+  iframe, table cells and targets scoped to a container. That covers every SAP
+  WebGUI field inside the Fiori launchpad, so exporters that type controls by
+  kind could not export those steps. A framed target is now described through
+  the frame's own resolver, the same one its actions use, and a cell or scoped
+  target through the element it resolves to (#910). As before, labels are
+  read, never values, and replay is unchanged.
 - **A Fiori control's step names its UI5 class.** On a SAPUI5 page, a
   control's root element is typed by the control, not by its tag: a launchpad
   tile renders as `<a role="link">`, yet Tosca drives it as the tile's Button

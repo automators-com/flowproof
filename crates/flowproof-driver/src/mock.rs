@@ -352,8 +352,12 @@ impl AppDriver for MockAppDriver {
         &mut self,
         selector: &UiaSelector,
     ) -> Result<Option<flowproof_trace::format::Fingerprint>, DriverError> {
+        // Like a real adapter, only an element on the screen can be
+        // described: one a click has just taken away describes nothing.
         let key = selector.automation_id.as_ref().or(selector.css.as_ref());
-        Ok(key.and_then(|k| self.fingerprints.get(k).cloned()))
+        Ok(key
+            .filter(|k| self.elements.contains(k))
+            .and_then(|k| self.fingerprints.get(k).cloned()))
     }
 
     fn element_enabled(&mut self, selector: &UiaSelector) -> Result<bool, DriverError> {
