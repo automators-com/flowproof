@@ -587,6 +587,48 @@ fn cross_origin(frame: &str) -> DriverError {
     ))
 }
 
+/// What an element is, for `fingerprint` (plans/014): labels, never values.
+/// An input's value, a textarea's content and a select's options are never
+/// read; visible text is read only from controls whose text IS their label.
+/// One macro so the top-level read and the framed one (`FRAME_ACT`'s
+/// `fingerprint` op) describe an element identically. `title` and `app` are
+/// the page's: for an element inside a frame, still the tab's own page.
+macro_rules! describe_element_js {
+    () => {
+        r#"function(el) {
+    const tag = el.tagName.toLowerCase(), role = el.getAttribute('role');
+    const kind = tag === 'input'
+        ? 'input[' + (el.getAttribute('type') || 'text').toLowerCase() + ']'
+        : role ? tag + '[role=' + role + ']' : tag;
+    const labelled = ['button', 'a', 'option', 'summary', 'label'].includes(tag)
+        || ['button', 'link', 'tab', 'menuitem', 'option', 'checkbox', 'radio'].includes(role);
+    const label = (el.labels && el.labels[0] && el.labels[0].innerText)
+        || el.getAttribute('aria-label') || el.getAttribute('placeholder')
+        || (labelled ? el.innerText : '') || '';
+    // A UI5 control's root element carries `data-sap-ui`; the control
+    // registry names its class (#912). Read from the element's own window,
+    // so a UI5 app inside a frame is asked about its own controls.
+    let ui5Type = '';
+    const win = el.ownerDocument && el.ownerDocument.defaultView;
+    const ui5 = win && win.sap && win.sap.ui;
+    if (ui5 && el.id && el.hasAttribute('data-sap-ui')) {
+        try {
+            const Element = typeof ui5.require === 'function' && ui5.require('sap/ui/core/Element');
+            const control = Element && typeof Element.getElementById === 'function'
+                ? Element.getElementById(el.id)
+                : typeof ui5.getCore === 'function' && ui5.getCore().byId(el.id);
+            if (control && typeof control.getDomRef === 'function' && control.getDomRef() === el) {
+                ui5Type = String(control.getMetadata().getName() || '');
+            }
+        } catch (e) { ui5Type = ''; }
+    }
+    return JSON.stringify({kind, name: el.getAttribute('name') || '',
+        label: label.trim().replace(/\s+/g, ' '), title: document.title, app: location.origin,
+        ui5_type: ui5Type});
+}"#
+    };
+}
+
 /// Act on an element INSIDE a same-origin frame, in ONE round trip.
 ///
 /// Resolve, guard, act and read back happen together deliberately: an
@@ -610,7 +652,8 @@ fn cross_origin(frame: &str) -> DriverError {
 /// Returns a STATUS STRING, never a throw: an exception inside
 /// `call_js_fn` does not reach Rust as an `Err`, which has produced a
 /// silent green in this adapter before.
-const FRAME_ACT: &str = r#"function(FRAME, CSS, ID, TEXT, OP, ARG){
+const FRAME_ACT: &str = concat!(
+    r#"function(FRAME, CSS, ID, TEXT, OP, ARG){
   function norm(s){ return String(s || '').replace(/\u00ad/g, '').trim(); }
   function nameOf(f){
     return f.getAttribute('title') || f.getAttribute('name') || f.getAttribute('id')
@@ -693,7 +736,11 @@ const FRAME_ACT: &str = r#"function(FRAME, CSS, ID, TEXT, OP, ARG){
       : String(el.innerText !== undefined ? el.innerText : (el.textContent || ''));
     return 'value:' + JSON.stringify(value);
   }
-  if (OP === 'scroll'){
+"#,
+    "  if (OP === 'fingerprint'){\n    return 'fingerprint:' + (",
+    describe_element_js!(),
+    ")(el);\n  }\n",
+    r#"  if (OP === 'scroll'){
     var target = el;
     // In standards mode `body.scrollTop` is inert; the scrolling element
     // is what actually moves.
@@ -753,7 +800,8 @@ const FRAME_ACT: &str = r#"function(FRAME, CSS, ID, TEXT, OP, ARG){
   // Read BACK from the element, so a control that rejected or rewrote the
   // value fails here rather than passing on the strength of the write.
   return el.value === next ? 'ok' : 'took:' + el.value;
-}"#;
+}"#
+);
 
 const FRAME_PROBE: &str = r#"function(FRAME, CSS, ID, TEXT){
   function norm(s){ return String(s || '').replace(/\u00ad/g, '').trim(); }
@@ -944,29 +992,19 @@ impl headless_chrome::protocol::cdp::types::Method for GetAxNodeAndAncestorsRaw 
     type ReturnObject = GetAxNodeAndAncestorsRawReturnObject;
 }
 
+/// [`describe_element_js`] for an element handle (`call_js_fn`'s `this`).
+const FINGERPRINT_JS: &str = concat!(
+    "function() { return (",
+    describe_element_js!(),
+    ")(this); }"
+);
+
 /// An `AXNode`'s `role.value`/`name.value` as a string, read from the raw
 /// JSON node without decoding the rest of the node's shape. `value` is
 /// CDP's deliberately untyped "any" (role/name values are always strings in
 /// practice, but the protocol doesn't promise it), so this is a narrowing
 /// read, not a decode that can fail loudly - an absent or non-string value
 /// just means no accessibility hint for that node, not an error.
-/// What the target is, for `fingerprint` (plans/014): labels, never values.
-/// An input's value, a textarea's content and a select's options are never
-/// read; visible text is read only from controls whose text IS their label.
-const FINGERPRINT_JS: &str = r#"function() {
-    const el = this, tag = el.tagName.toLowerCase(), role = el.getAttribute('role');
-    const kind = tag === 'input'
-        ? 'input[' + (el.getAttribute('type') || 'text').toLowerCase() + ']'
-        : role ? tag + '[role=' + role + ']' : tag;
-    const labelled = ['button', 'a', 'option', 'summary', 'label'].includes(tag)
-        || ['button', 'link', 'tab', 'menuitem', 'option', 'checkbox', 'radio'].includes(role);
-    const label = (el.labels && el.labels[0] && el.labels[0].innerText)
-        || el.getAttribute('aria-label') || el.getAttribute('placeholder')
-        || (labelled ? el.innerText : '') || '';
-    return JSON.stringify({kind, name: el.getAttribute('name') || '',
-        label: label.trim().replace(/\s+/g, ' '), title: document.title, app: location.origin});
-}"#;
-
 fn ax_node_value_string(node: &serde_json::Value, field: &str) -> Option<String> {
     node.get(field)?.get("value")?.as_str().map(str::to_string)
 }
@@ -3449,33 +3487,38 @@ impl AppDriver for WebAppDriver {
         }))
     }
 
-    /// Read the browser's own computed accessibility identity for
-    /// `selector`'s target (docs/fiori-reliability/FINDINGS.md's design
-    /// note for the `a11y` tier). `cell`/`scope` targets are addressed by
-    /// container/anchor identity already, not by a single element's
-    /// accessible name, so this only applies to a plain css/text locator -
-    /// same split `cell_hints`/`scope_hints` make in the other direction.
+    /// What `selector`'s target is (plans/014), as `describe_element_js`
+    /// reads it: labels, never values. Every kind of web target is
+    /// described - a plain locator, a table cell or scoped container's
+    /// resolved element, and a target inside a same-origin frame.
     fn fingerprint(
         &mut self,
         selector: &UiaSelector,
     ) -> Result<Option<flowproof_trace::format::Fingerprint>, DriverError> {
-        // The same scope as `a11y_hint`: a cell, container or frame target is
-        // resolved by its own reader, not the plain locator below.
-        if selector.cell.is_some() || selector.scope.is_some() || selector.frame.is_some() {
-            return Ok(None);
-        }
-        let Some(locator) = Self::locator_of(selector) else {
-            return Ok(None);
+        // Best-effort throughout: a page that throws, or a target that is
+        // not there, has simply described nothing.
+        let raw = if let Some(query) = &selector.frame {
+            // Inside a frame there is no element handle: the frame's own
+            // resolver finds the target the step's actions act on (#910 -
+            // SAP WebGUI fields inside the Fiori launchpad live here).
+            self.frame_act(query, "fingerprint", serde_json::Value::Null)
+                .ok()
+                .and_then(|status| status.strip_prefix("fingerprint:").map(str::to_owned))
+        } else {
+            // A cell or scoped target resolves to the element the step acts
+            // on, through the same locator its actions use.
+            let Some(locator) = Self::locator_of(selector) else {
+                return Ok(None);
+            };
+            let Some(element) = self.try_find(&locator)? else {
+                return Ok(None);
+            };
+            element
+                .call_js_fn(FINGERPRINT_JS, vec![], false)
+                .ok()
+                .and_then(|r| r.value)
+                .and_then(|v| v.as_str().map(str::to_owned))
         };
-        let Some(element) = self.try_find(&locator)? else {
-            return Ok(None);
-        };
-        // Best-effort: a page that throws here has simply described nothing.
-        let raw = element
-            .call_js_fn(FINGERPRINT_JS, vec![], false)
-            .ok()
-            .and_then(|r| r.value)
-            .and_then(|v| v.as_str().map(str::to_owned));
         let Some(raw) = raw else {
             return Ok(None);
         };
@@ -3487,9 +3530,16 @@ impl AppDriver for WebAppDriver {
             label: field("label"),
             title: field("title"),
             app: field("app"),
+            ui5_type: field("ui5_type"),
         }))
     }
 
+    /// Read the browser's own computed accessibility identity for
+    /// `selector`'s target (docs/fiori-reliability/FINDINGS.md's design
+    /// note for the `a11y` tier). `cell`/`scope` targets are addressed by
+    /// container/anchor identity already, not by a single element's
+    /// accessible name, so this only applies to a plain css/text locator -
+    /// same split `cell_hints`/`scope_hints` make in the other direction.
     fn a11y_hint(
         &mut self,
         selector: &UiaSelector,

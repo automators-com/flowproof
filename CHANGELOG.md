@@ -43,6 +43,22 @@ together).
   else, it is now asked once to click the named element directly. A model
   that stands by its pick is believed, and a menu that has to be opened first
   is untouched, because then the label is not on the screen yet (#913).
+- **Fields inside a frame, table cells and scoped targets note what they
+  are.** The recorder notes each target's kind (`input[text]`, `button`, …)
+  under `observed.fingerprint`, but skipped targets inside a same-origin
+  iframe, table cells and targets scoped to a container. That covers every SAP
+  WebGUI field inside the Fiori launchpad, so exporters that type controls by
+  kind could not export those steps. A framed target is now described through
+  the frame's own resolver, the same one its actions use, and a cell or scoped
+  target through the element it resolves to (#910). As before, labels are
+  read, never values, and replay is unchanged.
+- **A Fiori control's step names its UI5 class.** On a SAPUI5 page, a
+  control's root element is typed by the control, not by its tag: a launchpad
+  tile renders as `<a role="link">`, yet Tosca drives it as the tile's Button
+  and finds no Link there. When a step's target is a UI5 control's root
+  element, `observed.fingerprint` now carries `ui5_type` (for example
+  `sap.m.GenericTile`), so exporters can type it the way those tools do
+  (#912). It is a class name, never a value, and absent everywhere else.
 
 ## 0.26.0
 
