@@ -342,10 +342,10 @@
         },
         "selectors": {
           "type": "array",
+          "description": "The selector ladder, deterministic-first. Empty for a step that acts on no element: a page check (`page shows X`), a key press, a launch, a download, or typing into the focused element.",
           "items": {
             "$ref": "#/$defs/selector"
-          },
-          "minItems": 1
+          }
         },
         "sync": {
           "type": "object",
