@@ -1351,6 +1351,93 @@ fn is_read_only_check(action: &ResolvedAction) -> bool {
     )
 }
 
+/// `Click "X"` whose first click is on something else while X is on the
+/// screen (#913). Recording the Fiori launchpad's `Click "Procurement
+/// Overview"`, the model's first pick was the shell title button ("Home -
+/// Show All My Apps"), which opened a menu; the continuation pressed Escape
+/// and only then clicked the tile. All three actions were kept, so replay
+/// opened and closed a menu before every real click, and exporters could not
+/// carry the step. Asked once, before anything runs, the model either clicks
+/// the named element or stands by its pick - a menu that must be opened
+/// first is fine, because then X is not on the screen yet.
+///
+/// Only a step that is one click on one quoted label (`Click`, `Press`,
+/// `Tap` or `Open`, then a single `"…"`), only its first action, and only
+/// when the chosen element is labelled at all: an unlabelled icon may well
+/// be X.
+fn detour_past_named_target(
+    intent: &str,
+    scene: &str,
+    actions: &[ResolvedAction],
+) -> Option<String> {
+    let norm = |s: &str| {
+        s.replace('\u{ad}', "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    // The quote follows the verb directly (`Click "X"`, `Press the "X"
+    // button`, `Tap on "X"`): a step that describes a way there (`Open the
+    // app list, then "X"`) asks for the detour itself.
+    let lead = intent.split('"').next().unwrap_or_default();
+    let lead = lead
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let verb_only = ["click", "press", "tap", "open"].iter().any(|verb| {
+        ["", " on", " the", " on the"]
+            .iter()
+            .any(|rest| lead == format!("{verb}{rest}"))
+    });
+    if !verb_only {
+        return None;
+    }
+    let mut quoted = intent.split('"').skip(1).step_by(2);
+    let (Some(named), None) = (quoted.next(), quoted.next()) else {
+        return None;
+    };
+    let named = norm(named);
+    if named.is_empty() || intent.matches('"').count() != 2 {
+        return None;
+    }
+    let Some(ResolvedAction::Press { label, .. }) = actions.first() else {
+        return None;
+    };
+    let chosen = norm(label);
+    if chosen.is_empty() || chosen.contains(&named) {
+        return None;
+    }
+    let matching: Vec<String> = serde_json::from_str::<Vec<serde_json::Value>>(scene)
+        .unwrap_or_default()
+        .iter()
+        .filter(|element| element["actionable"].as_bool().unwrap_or(true))
+        .filter(|element| {
+            ["label", "text"].iter().any(|key| {
+                element[*key]
+                    .as_str()
+                    .is_some_and(|text| norm(text).contains(&named))
+            })
+        })
+        .filter_map(|element| {
+            element["target"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| element["css"].as_str().map(|css| format!("css:{css}")))
+        })
+        .collect();
+    if matching.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the step names \"{named}\" and the screen already shows it ({}), but the first \
+         click was on \"{chosen}\". Click the element the step names directly; open \
+         something else first only when the named element is not on the screen",
+        matching.join(", ")
+    ))
+}
+
 fn author_steps_inner<C: ModelClient>(
     client: &mut C,
     ctx: &AuthorContext<'_>,
@@ -1381,6 +1468,9 @@ fn author_steps_inner<C: ModelClient>(
     let mut attempts = 2;
     let mut refused = 0;
     let mut attempt = 0;
+    // A first click past the step's named target is challenged once; the
+    // reply after that is taken as the model's considered answer.
+    let mut detour_challenged = false;
     while attempt < attempts {
         let first = attempt == 0;
         attempt += 1;
@@ -1417,7 +1507,18 @@ fn author_steps_inner<C: ModelClient>(
                 last_error = "a check must contain only read-only assertions, without actions or continuation".into();
                 kept = None;
             }
-            Ok(actions) => return Ok((actions, continues)),
+            Ok(actions) => {
+                if !checks_only && !detour_challenged {
+                    if let Some(reason) = detour_past_named_target(ctx.intent, ctx.scene, &actions)
+                    {
+                        detour_challenged = true;
+                        last_error = reason;
+                        kept = None;
+                        continue;
+                    }
+                }
+                return Ok((actions, continues));
+            }
             Err(GroundingError::CaptureAmbiguity(ambiguity)) => {
                 return Err(AgentError::Authoring {
                     step: ctx.intent.to_string(),
@@ -1954,6 +2055,112 @@ mod tests {
         .expect_err("nothing grounds");
         let retry = &client.prompts[1];
         assert!(!retry.contains("were correct"), "{retry}");
+    }
+
+    /// The Fiori launchpad as #913 met it: the shell title button and the
+    /// tile the step names, both on the screen.
+    const LAUNCHPAD: &str = r##"[
+        {"target":"css:#shellAppTitle-button","tag":"div","actionable":true,
+         "label":"Home - Show All My Apps"},
+        {"target":"css:#__tile5","tag":"a","actionable":true,"label":"Procurement Overview Tile"}
+    ]"##;
+    const CLICK_SHELL: &str = r##"{"action":"click","target":"css:#shellAppTitle-button"}"##;
+    const CLICK_TILE: &str = r##"{"action":"click","target":"css:#__tile5"}"##;
+
+    fn launchpad<'a>(intent: &'a str, scene: &'a str) -> AuthorContext<'a> {
+        AuthorContext {
+            app: "web",
+            intent,
+            scene,
+            ..ctx()
+        }
+    }
+
+    fn pressed(actions: &[ResolvedAction]) -> Vec<String> {
+        actions
+            .iter()
+            .map(|action| match action {
+                ResolvedAction::Press { label, .. } => label.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_first_click_past_the_named_target_is_challenged_once() {
+        let mut client = Recording {
+            replies: vec![CLICK_SHELL.into(), CLICK_TILE.into()],
+            prompts: Vec::new(),
+        };
+        let actions = author_steps(
+            &mut client,
+            &launchpad("Click \"Procurement Overview\"", LAUNCHPAD),
+        )
+        .expect("the corrected reply grounds");
+        assert_eq!(pressed(&actions), ["Procurement Overview Tile"]);
+        let retry = &client.prompts[1];
+        assert!(retry.contains("already shows it (css:#__tile5)"), "{retry}");
+        assert!(retry.contains("home - show all my apps"), "{retry}");
+    }
+
+    #[test]
+    fn a_model_that_stands_by_its_first_click_is_believed() {
+        let mut client = Recording {
+            replies: vec![CLICK_SHELL.into(), CLICK_SHELL.into()],
+            prompts: Vec::new(),
+        };
+        let actions = author_steps(
+            &mut client,
+            &launchpad("Click \"Procurement Overview\"", LAUNCHPAD),
+        )
+        .expect("asked once, then taken at its word");
+        assert_eq!(pressed(&actions), ["Home - Show All My Apps"]);
+        assert_eq!(client.prompts.len(), 2);
+    }
+
+    #[test]
+    fn a_click_that_opens_the_way_to_an_unseen_target_is_not_challenged() {
+        // The tile is not on the screen yet: opening the menu first is the
+        // way to it, not a detour.
+        let shell_only = r##"[{"target":"css:#shellAppTitle-button","tag":"div",
+            "actionable":true,"label":"Home - Show All My Apps"}]"##;
+        let mut client = Recording {
+            replies: vec![CLICK_SHELL.into()],
+            prompts: Vec::new(),
+        };
+        author_steps(
+            &mut client,
+            &launchpad("Click \"Procurement Overview\"", shell_only),
+        )
+        .expect("grounds first time");
+        assert_eq!(client.prompts.len(), 1);
+    }
+
+    #[test]
+    fn only_a_one_label_click_step_is_held_to_its_label() {
+        let shell = || {
+            vec![ResolvedAction::Press {
+                target: Target::Css("#shellAppTitle-button".into()),
+                label: "Home - Show All My Apps".into(),
+                dialog: None,
+            }]
+        };
+        let detour = |intent: &str| detour_past_named_target(intent, LAUNCHPAD, &shell());
+        assert!(detour("Click \"Procurement Overview\"").is_some());
+        assert!(
+            detour("press  \"procurement   overview\"").is_some(),
+            "case and spaces"
+        );
+        assert!(detour("Tap on the \"Procurement Overview\" tile").is_some());
+        for intent in [
+            "Open the app list, then \"Procurement Overview\"",
+            "Click \"Procurement Overview\" in the \"Home\" menu",
+            "Click \"Procurement",
+            "Click the Procurement Overview tile",
+            "Click \"Home\"",
+        ] {
+            assert!(detour(intent).is_none(), "{intent}");
+        }
     }
 
     #[test]
