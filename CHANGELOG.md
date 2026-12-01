@@ -6,6 +6,16 @@ together).
 
 ## Unreleased
 
+- **Fields inside a frame, table cells and scoped targets note what they
+  are.** The recorder notes each target's kind (`input[text]`, `button`, …)
+  under `observed.fingerprint`, but skipped targets inside a same-origin
+  iframe, table cells and targets scoped to a container. That covers every SAP
+  WebGUI field inside the Fiori launchpad, so exporters that type controls by
+  kind could not export those steps. A framed target is now described through
+  the frame's own resolver, the same one its actions use, and a cell or scoped
+  target through the element it resolves to (#910). As before, labels are
+  read, never values, and replay is unchanged.
+
 ## 0.26.0
 
 - **`flowproof mcp install --codex` registers the server with Codex.** Codex

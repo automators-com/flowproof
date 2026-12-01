@@ -85,3 +85,69 @@ fn fingerprints_describe_the_control_and_never_its_value() {
         "whitespace collapsed"
     );
 }
+
+const FRAMED: &str = r#"<!doctype html><html><head><title>Launchpad</title></head><body>
+    <iframe title="Application" style="width:400px;height:200px" srcdoc='<title>Change Info Record</title><body>
+      <label for="pw">Password</label><input id="pw" type="password" value="framed-secret-0815">
+      <button id="go">Sign in</button></body>'></iframe>
+    </body></html>"#;
+
+/// #910: a target inside a same-origin frame (SAP WebGUI inside the Fiori
+/// launchpad) is described too, by the frame's own resolver - labels, never
+/// values - and `title` stays the tab's page, as for any other target.
+#[test]
+fn fingerprints_describe_a_control_inside_a_frame() {
+    if std::env::var("FLOWPROOF_E2E").as_deref() != Ok("1") {
+        eprintln!("skipping framed fingerprint capture: set FLOWPROOF_E2E=1 to run it");
+        return;
+    }
+    let _guard = flowproof_adapters::SharedBrowserGuard::new();
+    let mut driver = flowproof_adapters::WebAppDriver::new().expect("browser launches");
+    let origin = serve(FRAMED);
+    driver
+        .launch(&origin, "", std::time::Duration::from_secs(30))
+        .expect("page opens");
+    let framed = |css: &str| UiaSelector {
+        frame: Some(flowproof_driver::FrameQuery {
+            frame: "Application".into(),
+            inner_css: Some(css.into()),
+            inner_id: None,
+            inner_text: None,
+        }),
+        ..Default::default()
+    };
+    // The frame's document loads after the page; read until it is in.
+    let mut fingerprint = |css: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let seen = driver
+                .fingerprint(&framed(css))
+                .expect("fingerprint does not error");
+            if seen.is_some() || std::time::Instant::now() > deadline {
+                break seen.expect("the framed control is described");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    };
+
+    let pw = fingerprint("#pw");
+    assert_eq!(pw.kind.as_deref(), Some("input[password]"));
+    assert_eq!(pw.label.as_deref(), Some("Password"));
+    assert_eq!(pw.title.as_deref(), Some("Launchpad"), "the tab's page");
+    assert!(
+        !format!("{pw:?}").contains("framed-secret-0815"),
+        "a framed input's value is never read: {pw:?}"
+    );
+
+    let go = fingerprint("#go");
+    assert_eq!(go.kind.as_deref(), Some("button"));
+    assert_eq!(go.label.as_deref(), Some("Sign in"));
+
+    assert_eq!(
+        driver
+            .fingerprint(&framed("#missing"))
+            .expect("fingerprint does not error"),
+        None,
+        "a framed target that is not there describes nothing"
+    );
+}
