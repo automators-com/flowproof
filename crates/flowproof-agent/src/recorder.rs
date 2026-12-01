@@ -4293,6 +4293,12 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                     .map(|next_selector| (next_selector, next.clone())),
                 _ => None,
             };
+            // What the target is, read BEFORE the action runs (#910). A click
+            // that submits or navigates takes its own target off the page, so
+            // a read afterwards finds nothing - and those clicks are the ones
+            // exporters most need to type. Best-effort, like the read after.
+            let observed_before =
+                action_selector(&action).and_then(|uia| driver.fingerprint(&uia).ok().flatten());
             // A folded-in dialog is armed BEFORE the trigger dispatches: a JS
             // dialog blocks JS synchronously, so the one-shot handler must be
             // in place before the click opens it. The `${VAR}` in a prompt
@@ -5315,8 +5321,12 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                         enrich_a11y_hint(step, &hints);
                     }
                 }
-                // What the target was (plans/014), best-effort like the hint.
-                if let Ok(Some(fingerprint)) = driver.fingerprint(&uia) {
+                // What the target was (plans/014), best-effort like the hint:
+                // as read before the action ran, or now when the target only
+                // appeared while the action waited for it.
+                if let Some(fingerprint) =
+                    observed_before.or_else(|| driver.fingerprint(&uia).ok().flatten())
+                {
                     if let Some(step) = steps.last_mut() {
                         step.observed = observed(fingerprint, &fingerprint_secrets);
                     }
@@ -8493,6 +8503,48 @@ steps:
             .nth(3)
             .expect("third step")
             .contains("observed"));
+        std::fs::remove_file(&out).ok();
+    }
+
+    /// #910: a click that submits or navigates takes its own target off the
+    /// page. The fingerprint is read before the click, so the step still
+    /// says what was clicked - the Fiori "Log On" button recorded no kind
+    /// when it was read only afterwards.
+    #[test]
+    fn a_click_that_removes_its_target_still_records_what_it_clicked() {
+        let spec = FlowSpec::parse(
+            "name: Leaves\napp: web\nurl: https://example.test\nsteps:\n  \
+             - rules: Press the \"css:#login\" button\n",
+        )
+        .expect("spec parses");
+        let mut driver = MockAppDriver::new(&["#login"]).hiding("#login", &["#login"]);
+        driver.fingerprints.insert(
+            "#login".into(),
+            flowproof_trace::format::Fingerprint {
+                kind: Some("button".into()),
+                label: Some("Log On".into()),
+                ..Default::default()
+            },
+        );
+        let out = std::env::temp_dir().join("flowproof-fingerprint-leaves.trace.jsonl");
+        record(&spec, &mut driver, &out).expect("records");
+        assert_eq!(driver.invoked, ["#login"], "the click ran");
+        assert!(
+            !driver.elements.contains(&"#login".to_string()),
+            "and took its target off the screen"
+        );
+        let trace = std::fs::read_to_string(&out).expect("trace written");
+        let step =
+            match TraceLine::parse(trace.lines().nth(1).expect("one step")).expect("line parses") {
+                TraceLine::Step(step) => step,
+                TraceLine::Header(_) => panic!("a step"),
+            };
+        let seen = step
+            .observed
+            .and_then(|o| o.fingerprint)
+            .expect("the clicked target is observed");
+        assert_eq!(seen.kind.as_deref(), Some("button"));
+        assert_eq!(seen.label.as_deref(), Some("Log On"));
         std::fs::remove_file(&out).ok();
     }
 
