@@ -104,6 +104,70 @@ fn fingerprint_ui5_type_is_a_class_name() {
     }
 }
 
+/// Every trace committed under `examples/` validates against the schema.
+/// The schema once required at least one selector, which all 11 of them broke
+/// on their page checks, key presses and launches - the format's own docs
+/// say those steps have none - and nothing here noticed.
+#[test]
+fn every_example_trace_validates() {
+    fn traces(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("examples dir is readable") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                traces(&path, out);
+            } else if path.to_string_lossy().ends_with(".trace.jsonl") {
+                out.push(path);
+            }
+        }
+    }
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut files = Vec::new();
+    traces(&examples, &mut files);
+    assert!(
+        !files.is_empty(),
+        "no example traces under {}",
+        examples.display()
+    );
+    let validator = validator();
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("trace is readable");
+        for (n, line) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty())
+        {
+            let raw: serde_json::Value = serde_json::from_str(line).expect("line is JSON");
+            assert!(
+                validator.validate(&raw).is_ok(),
+                "{}:{}: {:?}",
+                file.display(),
+                n + 1,
+                validator.iter_errors(&raw).next()
+            );
+        }
+    }
+}
+
+/// The steps that act on no element record no selectors.
+#[test]
+fn steps_without_a_target_have_no_selectors() {
+    let validator = validator();
+    for action in [
+        r#"{"type":"assert","params":{"kind":"element_state","expect":{"scope":"surface","timeout_ms":10000,"value_contains":"Order saved"}}}"#,
+        r#"{"type":"press_key","params":{"key":"Enter","modifiers":[]}}"#,
+    ] {
+        let line = format!(
+            r#"{{"id":"s0001","intent":"x","action":{action},"selectors":[],"sync":{{"pre":[],"post":[]}},"artifacts":{{}}}}"#
+        );
+        let raw: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+        assert!(
+            validator.validate(&raw).is_ok(),
+            "{action}: {:?}",
+            validator.iter_errors(&raw).next()
+        );
+    }
+}
+
 #[test]
 fn unsupported_version_is_rejected() {
     let bad = FIXTURE
