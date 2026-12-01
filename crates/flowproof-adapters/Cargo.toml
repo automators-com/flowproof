@@ -15,7 +15,7 @@ web = ["dep:headless_chrome", "dep:ureq"]
 # Pixels-only (Citrix/RDP) driving: OCR perception via Windows.Media.Ocr
 # where it exists and ocrs/rten otherwise, model download via ureq. The
 # windows dependency is Windows-only, so Linux and macOS pull nothing more.
-vision = ["dep:ocrs", "dep:rten", "dep:ureq", "dep:windows"]
+vision = ["dep:ocrs", "dep:rten", "dep:ureq", "dep:windows", "dep:sha2"]
 # Agent-boundary testing: the model-API proxy, and record mode forwarding
 # to a real model over ureq (TLS via platform-verifier, already in-tree).
 # `dep:windows` is listed for the Windows containment probe; the dependency
@@ -36,6 +36,8 @@ ocrs = { version = "0.12", optional = true }
 # Must track the rten version ocrs builds against (models are versioned).
 rten = { version = "0.24", optional = true }
 ureq = { version = "3", features = ["platform-verifier"], optional = true }
+# Checks a downloaded OCR model against the pinned SHA-256 before it is used.
+sha2 = { version = "0.10", optional = true }
 
 # Egress containment (`app: agent`) is a Linux-only, unprivileged seccomp
 # user-notification supervisor. `libc` is pure Rust (no C library to link),
