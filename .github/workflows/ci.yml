@@ -299,12 +299,12 @@ jobs:
       # cache aged out every run started cold and none saved it again. The
       # engine checks each model against its pinned SHA-256, so a bad cached
       # file is re-downloaded rather than trusted. The key names the pinned
-      # model commit.
+      # models release.
       - name: restore OCR models
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/flowproof/ocrs
-          key: ocrs-models-df0edd17
+          key: ocrs-models-2026-09-13
       # REAL OCR, no real window: the production ocrs engine reads
       # synthetically rendered screens through the full record→replay
       # pipeline — the vision provenance proven on every push.
@@ -340,7 +340,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/flowproof/ocrs
-          key: ocrs-models-df0edd17
+          key: ocrs-models-2026-09-13
 
   python-sdk:
     name: ruff + pytest (sdk/python)

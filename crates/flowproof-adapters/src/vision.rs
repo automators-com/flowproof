@@ -2007,26 +2007,29 @@ pub struct OcrsEngine {
     engine: ocrs::OcrEngine,
 }
 
-/// The ocrs author's Hugging Face repository, pinned to a commit so the
-/// bytes a model name stands for cannot change under a cached install. The
-/// S3 bucket ocrs first published to (`ocrs-models.s3-accelerate`) answers
-/// 403 to everyone, so vision could not start on a machine without a cache
-/// (#806).
+/// The current ocrs models (the `.onnx` files `ocrs-cli` downloads, as
+/// published 2026-09-13), attached unmodified to a release of this
+/// repository so the bytes cannot change under us; see that release's
+/// NOTICE.md (CC BY-SA 4.0). Neither upstream source works on its own: the
+/// author's S3 bucket names only "the latest" models and has refused the
+/// `.rten` names (#806), and the Hugging Face repository holds the January
+/// 2024 models, which this ocrs misreads - every cold vision run failed on
+/// them from the day they replaced a cached S3 copy.
 const MODEL_BASE_URL: &str =
-    "https://huggingface.co/robertknight/ocrs/resolve/df0edd170279ab971b53e094c627255a87e1a503";
-/// Each model as `(cached name, published name, SHA-256 of its bytes at the
-/// pinned commit)`. The cached names are unchanged, so a cache filled from
-/// S3 keeps working.
+    "https://github.com/automators-com/flowproof/releases/download/ocrs-models-2026-09-13";
+/// Each model as `(cached name, published name, SHA-256 of its bytes)`.
+/// rten picks the format from the extension, so these are cached as
+/// `.onnx`; an older `.rten` cache is not used.
 type Model = (&'static str, &'static str, &'static str);
 const DETECTION_MODEL: Model = (
-    "text-detection.rten",
-    "text-detection-ssfbcj81.rten",
-    "614aafabf27c94d386f7aa036c967c2e47e4b9938fa11531ca8f5698c1ca4c36",
+    "text-detection.onnx",
+    "text-detection.onnx",
+    "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe",
 );
 const RECOGNITION_MODEL: Model = (
-    "text-recognition.rten",
-    "text-rec-checkpoint-s52qdbqt.rten",
-    "606d9a0414c6b73c99df75b707c11c70d1c8b12e1d4f900922e185fc37bfca65",
+    "text-recognition.onnx",
+    "text-recognition.onnx",
+    "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5",
 );
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -2099,11 +2102,7 @@ impl OcrsEngine {
         url: &str,
     ) -> Result<std::path::PathBuf, DriverError> {
         let path = dir.join(name);
-        let cached = std::fs::read(&path).ok();
-        if cached
-            .as_deref()
-            .is_some_and(|bytes| sha256_hex(bytes) == sha256)
-        {
+        if std::fs::read(&path).is_ok_and(|bytes| sha256_hex(&bytes) == sha256) {
             return Ok(path);
         }
         std::fs::create_dir_all(dir)
@@ -2139,10 +2138,6 @@ impl OcrsEngine {
             match result {
                 Ok(_) => break,
                 Err(e) if attempt == 0 => last_err = e,
-                // A cached model that predates the checksum (filled from S3)
-                // and cannot be refreshed right now - offline - is used as
-                // before rather than taking OCR away.
-                Err(_) if cached.is_some() => return Ok(path),
                 Err(e) => {
                     return Err(DriverError::Uia(format!(
                         "vision: downloading OCR model {url}: {e} (first attempt: {last_err}) — \
@@ -3152,14 +3147,16 @@ mod model_source_tests {
     use super::*;
 
     #[test]
-    fn models_come_from_a_pinned_commit_not_the_closed_bucket() {
+    fn models_come_from_our_own_release() {
         let url = model_url(DETECTION_MODEL.1);
         assert_eq!(
             url,
-            "https://huggingface.co/robertknight/ocrs/resolve/\
-             df0edd170279ab971b53e094c627255a87e1a503/text-detection-ssfbcj81.rten"
+            "https://github.com/automators-com/flowproof/releases/download/\
+             ocrs-models-2026-09-13/text-detection.onnx"
         );
-        assert!(!model_url(RECOGNITION_MODEL.1).contains("s3"));
+        for url in [model_url(DETECTION_MODEL.1), model_url(RECOGNITION_MODEL.1)] {
+            assert!(!url.contains("s3") && !url.contains("huggingface"), "{url}");
+        }
     }
 
     /// Serves `body` to every request on a local port; counts requests.
@@ -3283,21 +3280,25 @@ mod model_source_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A cache filled before models were checksummed (from S3) and offline:
-    /// used as before, not taken away.
+    /// A cached model that is not the pinned bytes is never used, even
+    /// when it cannot be replaced right now (offline): it is a damaged or a
+    /// different model, and OCR on it reads garbage.
     #[test]
-    fn an_unverifiable_cache_is_still_used_when_it_cannot_be_refreshed() {
+    fn a_wrong_cached_model_is_refused_when_it_cannot_be_replaced() {
         let dir = fresh_dir("offline");
         std::fs::create_dir_all(&dir).expect("dir");
-        std::fs::write(dir.join("text-detection.rten"), b"cached").expect("cached model");
-        let unreachable = "http://127.0.0.1:9/text-detection.rten";
-        let path = OcrsEngine::ensure_model_from(&dir, DETECTION_MODEL, unreachable)
-            .expect("the cached model is used");
-        assert_eq!(path, dir.join("text-detection.rten"));
+        std::fs::write(dir.join("text-detection.onnx"), b"cached").expect("cached model");
+        let unreachable = "http://127.0.0.1:9/text-detection.onnx";
+        let err = OcrsEngine::ensure_model_from(&dir, DETECTION_MODEL, unreachable)
+            .expect_err("a wrong model is not used");
+        assert!(
+            err.to_string().contains("download that file yourself"),
+            "{err}"
+        );
         assert_eq!(
-            std::fs::read(&path).expect("model"),
+            std::fs::read(dir.join("text-detection.onnx")).expect("model"),
             b"cached",
-            "left as it was"
+            "left for the person to replace"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -45,17 +45,18 @@ jobs:
       # Release: OCR in a debug build is slow enough to time out waits.
       - name: build the engine and the replica
         run: cargo build --release -p flowproof-cli -p flowproof-terminal-replica
-      # The engine's own model download (ocrs-models on S3) now answers 403
-      # to everyone, so a fresh runner has no OCR. Fetch the same models
-      # from their author's Hugging Face repository instead.
+      # The same models the engine downloads itself, from this repository's
+      # ocrs-models release (the Hugging Face copies are the January 2024
+      # models, which this ocrs misreads). The engine checks each against its
+      # pinned SHA-256 before use.
       - name: fetch the ocrs models
         shell: powershell
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "ocrs"
           New-Item -ItemType Directory -Force $dir | Out-Null
-          $hf = "https://huggingface.co/robertknight/ocrs/resolve/main"
-          Invoke-WebRequest "$hf/text-detection-ssfbcj81.rten" -OutFile (Join-Path $dir "text-detection.rten")
-          Invoke-WebRequest "$hf/text-rec-checkpoint-s52qdbqt.rten" -OutFile (Join-Path $dir "text-recognition.rten")
+          $rel = "https://github.com/automators-com/flowproof/releases/download/ocrs-models-2026-09-13"
+          Invoke-WebRequest "$rel/text-detection.onnx" -OutFile (Join-Path $dir "text-detection.onnx")
+          Invoke-WebRequest "$rel/text-recognition.onnx" -OutFile (Join-Path $dir "text-recognition.onnx")
           # ascii: Windows PowerShell writes utf8 with a byte-order mark,
           # which would become part of the variable name.
           Add-Content -Path $env:GITHUB_ENV -Value "FLOWPROOF_OCR_MODEL_DIR=$dir" -Encoding ascii
