@@ -151,3 +151,61 @@ fn fingerprints_describe_a_control_inside_a_frame() {
         "a framed target that is not there describes nothing"
     );
 }
+
+/// A stand-in for SAPUI5's control registry: `sap.ui.require` hands back
+/// `sap/ui/core/Element`, whose `getElementById` knows the page's controls.
+const UI5: &str = r##"<!doctype html><html><head><title>Home</title></head><body>
+    <a id="__tile5" data-sap-ui="__tile5" role="link" href="#tile">
+      <span class="title">Procurement Overview</span></a>
+    <span id="__text1" data-sap-ui="__text1">Not a root</span>
+    <button id="plain">Plain</button>
+    <script>
+      const classes = { "__tile5": "sap.m.GenericTile", "__text1": "sap.m.Text" };
+      const control = id => classes[id] && {
+        // __text1's control renders elsewhere: its element is not its root.
+        getDomRef: () => id === "__text1" ? document.body : document.getElementById(id),
+        getMetadata: () => ({ getName: () => classes[id] }),
+      };
+      window.sap = { ui: { require: name =>
+        name === "sap/ui/core/Element" ? { getElementById: control } : undefined } };
+    </script>
+    </body></html>"##;
+
+/// #912: a UI5 control's root element names its control class, which tools
+/// like Tosca type it by (a tile is `<a role="link">` but drives as a
+/// Button). An element that is not the control's root, and a plain element,
+/// name none.
+#[test]
+fn fingerprints_name_the_ui5_control_of_its_root_element() {
+    if std::env::var("FLOWPROOF_E2E").as_deref() != Ok("1") {
+        eprintln!("skipping UI5 fingerprint capture: set FLOWPROOF_E2E=1 to run it");
+        return;
+    }
+    let _guard = flowproof_adapters::SharedBrowserGuard::new();
+    let mut driver = flowproof_adapters::WebAppDriver::new().expect("browser launches");
+    let origin = serve(UI5);
+    driver
+        .launch(&origin, "", std::time::Duration::from_secs(30))
+        .expect("page opens");
+    let mut fingerprint = |css: &str| {
+        driver
+            .fingerprint(&UiaSelector::css(css))
+            .expect("fingerprint does not error")
+            .expect("the control is described")
+    };
+
+    let tile = fingerprint("#__tile5");
+    assert_eq!(tile.kind.as_deref(), Some("a[role=link]"));
+    assert_eq!(tile.ui5_type.as_deref(), Some("sap.m.GenericTile"));
+
+    let inner = fingerprint("#__tile5 .title");
+    assert_eq!(inner.kind.as_deref(), Some("span"));
+    assert_eq!(inner.ui5_type, None, "inside a control, not its root");
+
+    assert_eq!(
+        fingerprint("#__text1").ui5_type,
+        None,
+        "registered, but this element is not where the control renders"
+    );
+    assert_eq!(fingerprint("#plain").ui5_type, None, "no UI5 control");
+}

@@ -79,6 +79,31 @@ fn observed_fingerprint_validates_and_round_trips() {
     );
 }
 
+/// #912: a UI5 control's class validates and round-trips; anything that is
+/// not a dotted class name (free text could carry a value) does not validate.
+#[test]
+fn fingerprint_ui5_type_is_a_class_name() {
+    let validator = validator();
+    let line = r##"{"id":"s0001","intent":"Click \"Procurement Overview\"","action":{"type":"click","params":{}},"selectors":[{"tier":"native_id","provenance":"web","payload":{"css":"#__tile5"}}],"sync":{"pre":[],"post":[]},"artifacts":{},"observed":{"fingerprint":{"kind":"a[role=link]","label":"Procurement Overview Tile","ui5_type":"sap.m.GenericTile"}}}"##;
+    let raw: serde_json::Value = serde_json::from_str(line).expect("JSON");
+    assert!(
+        validator.validate(&raw).is_ok(),
+        "{:?}",
+        validator.iter_errors(&raw).next()
+    );
+    let parsed = TraceLine::parse(line).expect("parses");
+    assert_eq!(serde_json::to_value(&parsed).expect("serializes"), raw);
+
+    for bad in ["Procurement Overview", "sap..m", "sap.m.Tile 4711", ""] {
+        let mut wrong = raw.clone();
+        wrong["observed"]["fingerprint"]["ui5_type"] = bad.into();
+        assert!(
+            validator.validate(&wrong).is_err(),
+            "{bad:?} is not a class"
+        );
+    }
+}
+
 /// Every trace committed under `examples/` validates against the schema.
 /// The schema once required at least one selector, which all 11 of them broke
 /// on their page checks, key presses and launches - the format's own docs
