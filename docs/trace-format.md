@@ -455,7 +455,10 @@ already follows.
   That is a forward-compat note, not a format break. Web-only: non-web adapters
   reject a step carrying `dialog`, since a native desktop message box is a
   real window driven by ordinary steps.
-- `selectors`: the ladder, ordered deterministic-first. Tiers:
+- `selectors`: the ladder, ordered deterministic-first. It is empty for a
+  step that acts on no element: a page check (`page shows X`, a
+  surface-scoped assert), `press_key`, `launch`, `capture_download`, and
+  `type_text` into the focused element. Tiers:
   1. `a11y`: role + accessible name (+ nearest named ancestor when that pair
      alone isn't unique), read from the browser's own computed
      accessibility tree (Chrome DevTools Protocol

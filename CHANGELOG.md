@@ -6,6 +6,12 @@ together).
 
 ## Unreleased
 
+- **The trace schema accepts steps without selectors.** It required every
+  step to have at least one, while page checks, key presses, launches,
+  downloads and typing into the focused element are recorded with none, as the
+  trace format documents. All 11 committed example traces failed
+  validation on those steps alone. Traces are unchanged; tools that validate
+  them against `trace-v1.schema.json` now accept what the engine writes.
 - **A SAP page check records where it found its text.** `page shows X` on SAP
   GUI passes when X is anywhere on the screen, and the trace kept no record of
   where: the window title, the status bar or a field. Exporters that verify one
