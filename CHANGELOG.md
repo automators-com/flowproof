@@ -6,6 +6,13 @@ together).
 
 ## Unreleased
 
+- **The trace schema accepts steps without selectors.** It required every
+  step to have at least one, while page checks, key presses, launches,
+  downloads and typing into the focused element are recorded with none, as the
+  trace format documents. All 11 committed example traces failed
+  validation on those steps alone. Traces are unchanged; tools that validate
+  them against `trace-v1.schema.json` now accept what the engine writes.
+
 - **A click that leaves the page still records what it clicked.** The
   recorder notes each target's kind (`button`, `input[text]`, …) under
   `observed.fingerprint`, but it read the target after the action had run. A
