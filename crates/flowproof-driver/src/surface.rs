@@ -211,6 +211,7 @@ impl AppDriver for SurfaceRegistry {
         fn field_below_label(&mut self, selector: &UiaSelector) -> Result<bool, DriverError>;
         fn scope_hints(&mut self, selector: &UiaSelector) -> Result<Option<ScopeHints>, DriverError>;
         fn a11y_hint(&mut self, selector: &UiaSelector) -> Result<Option<A11yHints>, DriverError>;
+        fn native_hint(&mut self, selector: &UiaSelector) -> Result<Option<String>, DriverError>;
         fn fingerprint(&mut self, selector: &UiaSelector) -> Result<Option<flowproof_trace::format::Fingerprint>, DriverError>;
         fn probe_frame(&mut self, query: &FrameQuery) -> Result<FrameProbe, DriverError>;
         fn element_exists(&mut self, selector: &UiaSelector) -> Result<bool, DriverError>;
