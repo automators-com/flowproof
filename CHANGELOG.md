@@ -24,6 +24,15 @@ together).
   before the action, and afterwards only when the target appeared while the
   action waited for it (#910). Replay is unchanged: the fingerprint is never a
   locator.
+- **`Click "X"` clicks X when X is on the screen.** Recording the Fiori
+  launchpad's `Click "Procurement Overview"`, the model first clicked the
+  shell's "Home - Show All My Apps" button, which opened a menu, then pressed
+  Escape and clicked the tile. All three were kept, so replay opened and closed
+  a menu before every real click. When a step is a click on one quoted label,
+  the label is on the screen, and the model's first click goes to something
+  else, it is now asked once to click the named element directly. A model
+  that stands by its pick is believed, and a menu that has to be opened first
+  is untouched, because then the label is not on the screen yet (#913).
 
 ## 0.26.0
 
