@@ -6,6 +6,18 @@ together).
 
 ## Unreleased
 
+- **Vision mode reads text correctly again on a fresh machine.** Since
+  0.23.33 the OCR models were downloaded from the ocrs author's Hugging Face
+  repository, which holds the original January 2024 models. This ocrs misreads
+  with them, so on macOS and Linux every machine without an older cached copy
+  got wrong OCR, and CI's vision tests failed from the day its cache expired.
+  The engine now downloads the current models (published 2026-09-13) from a
+  release of this repository, checks each against its pinned SHA-256 before
+  installing or using it, and installs through a temp file of its own, so two
+  installs at once no longer fail with "No such file or directory" or leave a
+  half-written model. Models are cached as `.onnx`; an older `.rten` cache is
+  no longer used and the models are downloaded once more.
+
 - **The trace schema accepts steps without selectors.** It required every
   step to have at least one, while page checks, key presses, launches,
   downloads and typing into the focused element are recorded with none, as the

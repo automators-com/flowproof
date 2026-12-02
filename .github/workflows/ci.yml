@@ -294,11 +294,17 @@ jobs:
         env:
           FLOWPROOF_E2E: "1"
           CHROME: /usr/bin/google-chrome
-      - name: cache OCR models
-        uses: actions/cache@v4
+      # Restored here and saved after the vision tests even when other tests
+      # fail: a plain actions/cache only saves on a green job, so once this
+      # cache aged out every run started cold and none saved it again. The
+      # engine checks each model against its pinned SHA-256, so a bad cached
+      # file is re-downloaded rather than trusted. The key names the pinned
+      # models release.
+      - name: restore OCR models
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/flowproof/ocrs
-          key: ocrs-models-v1
+          key: ocrs-models-2026-09-13
       # REAL OCR, no real window: the production ocrs engine reads
       # synthetically rendered screens through the full record→replay
       # pipeline — the vision provenance proven on every push.
@@ -328,6 +334,13 @@ jobs:
         run: cargo test -p flowproof-cli --test vision_pipeline -- --nocapture
         env:
           FLOWPROOF_E2E: "1"
+      - name: save OCR models
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/flowproof/ocrs
+          key: ocrs-models-2026-09-13
 
   python-sdk:
     name: ruff + pytest (sdk/python)
