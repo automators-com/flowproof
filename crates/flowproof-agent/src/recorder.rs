@@ -574,6 +574,31 @@ fn enrich_a11y_hint(step: &mut Step, hints: &flowproof_driver::A11yHints) {
     );
 }
 
+/// Append the element's native CSS (its DOM id, else its name) as the LAST
+/// rung of a ladder that has no native rung yet (#907). Replay walks the
+/// ladder in order, so every rung recorded before it keeps deciding as it
+/// did; this one is reached only when all of them miss, and then the run is
+/// degraded as for any later rung. Reuse reads the first non-a11y rung, so
+/// it is unaffected too. A value carrying a resolved secret is not stored.
+fn enrich_native_hint(step: &mut Step, css: &str, secrets: &[String]) {
+    if step
+        .selectors
+        .iter()
+        .any(|s| s.tier == SelectorTier::NativeId)
+        || secrets.iter().any(|s| css.contains(s.as_str()))
+    {
+        return;
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("css".into(), css.into());
+    step.selectors.push(Selector {
+        tier: SelectorTier::NativeId,
+        provenance: flowproof_trace::format::Adapter::Web,
+        confidence: Some(0.9),
+        payload,
+    });
+}
+
 /// Every value a `${VAR}` in this flow resolves to, long enough to scan for.
 /// The spec is where every reference the recorder resolves comes from (steps,
 /// url, login, connection), so reading them here covers all of them without
@@ -5322,6 +5347,13 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                         enrich_a11y_hint(step, &hints);
                     }
                 }
+                // #907: the element's own id, so a label-resolved target
+                // exports to tools that address controls technically.
+                if let Ok(Some(css)) = driver.native_hint(&uia) {
+                    if let Some(step) = steps.last_mut() {
+                        enrich_native_hint(step, &css, &fingerprint_secrets);
+                    }
+                }
                 // What the target was (plans/014), best-effort like the hint:
                 // as read before the action ran, or now when the target only
                 // appeared while the action waited for it.
@@ -7965,6 +7997,102 @@ steps:
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #907: a target the rules resolved by its label also records the
+    /// element's own id, LAST, so the trace exports to tools that address
+    /// controls technically while replay and reuse decide as before. A
+    /// target that already names its CSS gets no second native rung.
+    #[test]
+    fn a_rules_resolved_web_target_records_its_native_id_last() {
+        let spec = FlowSpec::parse(
+            "name: x\napp: web\nurl: https://e.test/x\nsteps:\n  \
+             - Click \"Log On\"\n  \
+             - Click \"css:#help\"\n",
+        )
+        .expect("spec parses");
+        let mut driver = MockAppDriver::new(&["Log On", "#help"]);
+        driver.a11y.insert(
+            "Log On".into(),
+            flowproof_driver::A11yHints {
+                role: "button".into(),
+                name: "Log On".into(),
+                ancestor_role: None,
+                ancestor_name: None,
+            },
+        );
+        driver.native.insert("Log On".into(), "#LOGIN_LINK".into());
+        driver.native.insert("#help".into(), "#help-link".into());
+        let out = std::env::temp_dir().join("flowproof-native-hint.trace.jsonl");
+        record_with_client(
+            &spec,
+            &mut driver,
+            &out,
+            Author::Rules,
+            None::<&mut CountingClient>,
+        )
+        .expect("records");
+        let trace = std::fs::read_to_string(&out).expect("trace written");
+        std::fs::remove_file(&out).ok();
+        let steps: Vec<Step> = trace
+            .lines()
+            .filter(|l| l.contains("\"action\""))
+            .map(|l| serde_json::from_str(l).expect("a step"))
+            .collect();
+        assert_eq!(steps.len(), 2, "{trace}");
+
+        let tiers: Vec<SelectorTier> = steps[0].selectors.iter().map(|s| s.tier).collect();
+        assert_eq!(
+            tiers,
+            vec![
+                SelectorTier::A11y,
+                SelectorTier::TextAnchor,
+                SelectorTier::NativeId
+            ]
+        );
+        let native = steps[0].selectors.last().expect("a rung");
+        assert_eq!(native.payload["css"], "#LOGIN_LINK");
+        assert_eq!(native.provenance, flowproof_trace::format::Adapter::Web);
+        assert!(
+            matches!(
+                target_from_selector(&steps[0].selectors),
+                Some(Target::Text(t)) if t == "Log On"
+            ),
+            "reuse still reads the label"
+        );
+
+        let css: Vec<&str> = steps[1]
+            .selectors
+            .iter()
+            .filter(|s| s.tier == SelectorTier::NativeId)
+            .filter_map(|s| s.payload["css"].as_str())
+            .collect();
+        assert_eq!(
+            css,
+            vec!["#help"],
+            "one native rung, the one the step named"
+        );
+    }
+
+    /// An id that carries a value the flow resolved from `${VAR}` stays out
+    /// of the trace, like any other record-time evidence.
+    #[test]
+    fn a_native_hint_carrying_a_secret_is_not_recorded() {
+        let click = ResolvedAction::Press {
+            target: Target::text("Account"),
+            label: "Click Account".into(),
+            dialog: None,
+        };
+        let mut step = step_for(1, "Click Account", "web", &click);
+        let before = step.selectors.len();
+        enrich_native_hint(
+            &mut step,
+            "#row-alice@example.test",
+            &["alice@example.test".into()],
+        );
+        assert_eq!(step.selectors.len(), before);
+        enrich_native_hint(&mut step, "#account", &["alice@example.test".into()]);
+        assert_eq!(step.selectors.len(), before + 1);
     }
 
     #[test]

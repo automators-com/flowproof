@@ -634,6 +634,17 @@ pub trait AppDriver {
         Ok(None)
     }
 
+    /// Record-time native identity for the just-resolved `selector`: a CSS
+    /// selector (the element's DOM `id`, else its `name`) that matches that
+    /// element and no other on the page (#907). Exporters to tools that
+    /// address controls technically need it, and a target the rules
+    /// resolved by its label carries none otherwise. Web-only and
+    /// best-effort like `a11y_hint`: `Ok(None)` when the element has no
+    /// unique, stable-looking id or name.
+    fn native_hint(&mut self, _selector: &UiaSelector) -> Result<Option<String>, DriverError> {
+        Ok(None)
+    }
+
     /// Record-time description of the just-resolved `selector`: what kind of
     /// control it is, its name, label and the page or window it sits on
     /// (plans/014). Evidence, never a locator. Best-effort like `a11y_hint`:
@@ -2070,6 +2081,10 @@ impl AppDriver for Box<dyn AppDriver> {
 
     fn a11y_hint(&mut self, selector: &UiaSelector) -> Result<Option<A11yHints>, DriverError> {
         (**self).a11y_hint(selector)
+    }
+
+    fn native_hint(&mut self, selector: &UiaSelector) -> Result<Option<String>, DriverError> {
+        (**self).native_hint(selector)
     }
 
     fn fingerprint(

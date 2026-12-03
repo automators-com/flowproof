@@ -1005,6 +1005,123 @@ const FINGERPRINT_JS: &str = concat!(
 /// practice, but the protocol doesn't promise it), so this is a narrowing
 /// read, not a decode that can fail loudly - an absent or non-string value
 /// just means no accessibility hint for that node, not an error.
+/// The resolved element's own DOM `id` and `name`, each with the CSS that
+/// addresses it and whether that CSS matches this element and nothing else
+/// in the document (#907). `CSS.escape` builds the CSS, so an id with a
+/// leading digit or a dot still round-trips. Judging whether a value LOOKS
+/// generated is left to [`native_css`], where it can be tested.
+const NATIVE_JS: &str = r#"function() {
+    const el = this, tag = el.tagName.toLowerCase();
+    const only = css => {
+        try {
+            const all = document.querySelectorAll(css);
+            return all.length === 1 && all[0] === el;
+        } catch (_) { return false; }
+    };
+    const id = el.getAttribute('id') || '', name = el.getAttribute('name') || '';
+    const idCss = id ? '#' + CSS.escape(id) : '';
+    const nameCss = name ? tag + '[name="' + CSS.escape(name) + '"]' : '';
+    return JSON.stringify({id, id_css: idCss, id_unique: !!idCss && only(idCss),
+        name, name_css: nameCss, name_unique: !!nameCss && only(nameCss)});
+}"#;
+
+/// The native CSS [`NATIVE_JS`]'s report supports: the element's id when it
+/// is unique and does not look generated, else its `name` on the same terms,
+/// else nothing.
+fn native_css(report: &serde_json::Value) -> Option<String> {
+    let pick = |value: &str, css: &str, unique: &str| {
+        let value = report[value].as_str().filter(|v| !v.is_empty())?;
+        let css = report[css].as_str().filter(|c| !c.is_empty())?;
+        (report[unique].as_bool() == Some(true) && !looks_generated(value)).then(|| css.to_string())
+    };
+    pick("id", "id_css", "id_unique").or_else(|| pick("name", "name_css", "name_unique"))
+}
+
+/// Whether an id or name was most likely minted by a framework at render
+/// time, so the next session renders the same control under another one:
+/// UI5's `__xmlview0--…` and `__button3`, SAP WebGUI's `M0:46:::1:34`,
+/// React's `:r1:`, and counters such as `ember1234` or `input-1683`. Such a
+/// value is not recorded at all: a rung that only ever matched once is not
+/// identity, and an exporter would carry it into another tool.
+fn looks_generated(value: &str) -> bool {
+    let longest_digit_run = value
+        .split(|c: char| !c.is_ascii_digit())
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    value.starts_with("__")
+        || value.contains(':')
+        || value.contains("__clone")
+        || longest_digit_run >= 3
+}
+
+#[cfg(test)]
+mod native_hint_tests {
+    use super::{looks_generated, native_css};
+
+    fn report(id: &str, id_unique: bool, name: &str, name_unique: bool) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "id_css": if id.is_empty() { String::new() } else { format!("#{id}") },
+            "id_unique": id_unique,
+            "name": name,
+            "name_css": if name.is_empty() { String::new() } else { format!("input[name=\"{name}\"]") },
+            "name_unique": name_unique,
+        })
+    }
+
+    /// The Fiori login page from #907: its fields carry stable ids.
+    #[test]
+    fn a_unique_stable_id_is_the_native_selector() {
+        assert_eq!(
+            native_css(&report("USERNAME_FIELD-inner", true, "sap-user", true)),
+            Some("#USERNAME_FIELD-inner".into())
+        );
+    }
+
+    #[test]
+    fn a_generated_or_shared_id_falls_back_to_a_unique_name() {
+        let want = Some("input[name=\"sap-user\"]".to_string());
+        assert_eq!(
+            native_css(&report("__xmlview0--user", true, "sap-user", true)),
+            want
+        );
+        assert_eq!(native_css(&report("user", false, "sap-user", true)), want);
+        assert_eq!(native_css(&report("", false, "sap-user", true)), want);
+    }
+
+    #[test]
+    fn nothing_unique_and_stable_records_nothing() {
+        assert_eq!(native_css(&report("", false, "", false)), None);
+        assert_eq!(native_css(&report("M0:46:::1:34", true, "q", false)), None);
+        assert_eq!(native_css(&report("ember1234", true, "", false)), None);
+    }
+
+    #[test]
+    fn framework_ids_look_generated() {
+        for id in [
+            "__xmlview0--loginButton",
+            "__button3",
+            "__text6-__clone0",
+            "M0:46:::1:34",
+            ":r1:",
+            "ember1234",
+            "input-1683",
+        ] {
+            assert!(looks_generated(id), "{id}");
+        }
+        for id in [
+            "USERNAME_FIELD-inner",
+            "LOGIN_LINK",
+            "sap-user",
+            "application-Shell-home-component---app--table",
+            "email",
+            "step2",
+        ] {
+            assert!(!looks_generated(id), "{id}");
+        }
+    }
+}
+
 fn ax_node_value_string(node: &serde_json::Value, field: &str) -> Option<String> {
     node.get(field)?.get("value")?.as_str().map(str::to_string)
 }
@@ -3634,6 +3751,30 @@ impl AppDriver for WebAppDriver {
             return Ok(None);
         }
         Ok(Some(hints))
+    }
+
+    fn native_hint(&mut self, selector: &UiaSelector) -> Result<Option<String>, DriverError> {
+        // The same scope as `a11y_hint`: a cell, container or frame target is
+        // resolved by its own reader, and its element is not addressable by
+        // a page-wide CSS selector anyway.
+        if selector.cell.is_some() || selector.scope.is_some() || selector.frame.is_some() {
+            return Ok(None);
+        }
+        let Some(locator) = Self::locator_of(selector) else {
+            return Ok(None);
+        };
+        let Some(element) = self.try_find(&locator)? else {
+            return Ok(None);
+        };
+        // Best-effort: a page that throws here has simply offered no id.
+        let raw = element
+            .call_js_fn(NATIVE_JS, vec![], false)
+            .ok()
+            .and_then(|r| r.value)
+            .and_then(|v| v.as_str().map(str::to_owned));
+        Ok(raw
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .and_then(|report| native_css(&report)))
     }
 
     /// `command` is the URL to open; `window_name` is unused for web.
