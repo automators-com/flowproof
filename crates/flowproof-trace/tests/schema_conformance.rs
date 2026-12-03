@@ -79,6 +79,35 @@ fn observed_fingerprint_validates_and_round_trips() {
     );
 }
 
+/// #906: a page check's `found_in` names a control, never what it showed.
+#[test]
+fn observed_found_in_names_a_control_not_its_text() {
+    let validator = validator();
+    // A step shape the schema accepts today; `found_in` is what is tested.
+    let line = r##"{"id":"s0001","intent":"Save","action":{"type":"click","params":{}},"selectors":[{"tier":"native_id","provenance":"sap-com","payload":{"id":"wnd[0]/tbar[0]/btn[11]"}}],"sync":{"pre":[],"post":[]},"artifacts":{},"observed":{"found_in":{"id":"wnd[0]/sbar","kind":"GuiStatusbar"}}}"##;
+    let raw: serde_json::Value = serde_json::from_str(line).expect("JSON");
+    assert!(
+        validator.validate(&raw).is_ok(),
+        "{:?}",
+        validator.iter_errors(&raw).next()
+    );
+    let parsed = TraceLine::parse(line).expect("parses");
+    assert_eq!(serde_json::to_value(&parsed).expect("serializes"), raw);
+
+    for (key, bad) in [
+        ("id", "Order 4711 has been saved"),
+        ("kind", "Gui Statusbar"),
+        ("id", ""),
+    ] {
+        let mut wrong = raw.clone();
+        wrong["observed"]["found_in"][key] = bad.into();
+        assert!(validator.validate(&wrong).is_err(), "{key}: {bad:?}");
+    }
+    let mut extra = raw;
+    extra["observed"]["found_in"]["text"] = "has been saved".into();
+    assert!(validator.validate(&extra).is_err(), "no text field");
+}
+
 /// #912: a UI5 control's class validates and round-trips; anything that is
 /// not a dotted class name (free text could carry a value) does not validate.
 #[test]

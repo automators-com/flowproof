@@ -449,10 +449,20 @@ impl<E: SapEngine> AppDriver for SapAppDriver<E> {
     fn surface_text(&mut self) -> Result<String, DriverError> {
         // The desktop reading of "the surface": every visible text and
         // tooltip in the session tree, top-down — same contract as UIA
-        // and the browser page text.
+        // and the browser page text. Joined from `surface_parts`, so what a
+        // page check reads and what it says held the text cannot drift.
+        let parts = self.surface_parts()?;
+        Ok(parts
+            .into_iter()
+            .map(|part| part.text)
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    fn surface_parts(&mut self) -> Result<Vec<flowproof_driver::SurfacePart>, DriverError> {
         let elements = self.engine.walk()?;
         let active_window = active_window(&elements);
-        let mut parts: Vec<String> = Vec::new();
+        let mut parts = Vec::new();
         for element in elements {
             if active_window.is_some_and(|active| window_index(&element.id) != Some(active)) {
                 continue;
@@ -463,14 +473,19 @@ impl<E: SapEngine> AppDriver for SapAppDriver<E> {
             if element.kind == "GuiMenu" {
                 continue;
             }
+            let part = |text: &str| flowproof_driver::SurfacePart {
+                id: element.id.clone(),
+                kind: element.kind.clone(),
+                text: text.to_string(),
+            };
             if !element.text.trim().is_empty() {
-                parts.push(element.text.trim().to_string());
+                parts.push(part(element.text.trim()));
             }
             if !element.tooltip.trim().is_empty() && element.tooltip.trim() != element.text.trim() {
-                parts.push(element.tooltip.trim().to_string());
+                parts.push(part(element.tooltip.trim()));
             }
         }
-        Ok(parts.join("\n"))
+        Ok(parts)
     }
 
     fn navigate(&mut self, path: &str) -> Result<(), DriverError> {
@@ -1955,6 +1970,69 @@ mod tests {
         assert!(
             scene.contains("id:wnd[0]/usr/ctxtVBAK-VBELN"),
             "a screen control must not be crowded out by closed menu items: {scene}"
+        );
+    }
+
+    /// #906: each piece of the surface reading names the control it came
+    /// from, with the same filtering as `surface_text`, which joins them.
+    #[test]
+    fn surface_parts_name_the_control_each_text_came_from() {
+        let mut d = SapAppDriver::with_engine(FakeEngine::with_elements(vec![
+            SapElement {
+                id: "wnd[0]".into(),
+                kind: "GuiMainWindow".into(),
+                text: "Create Standard Order: Overview".into(),
+                ..Default::default()
+            },
+            SapElement {
+                id: "wnd[0]/mbar/menu[0]".into(),
+                kind: "GuiMenu".into(),
+                text: "Sales Document".into(),
+                ..Default::default()
+            },
+            SapElement {
+                id: "wnd[0]/usr/ctxtVBAK-AUART".into(),
+                kind: "GuiCTextField".into(),
+                text: "OR".into(),
+                tooltip: "Sales Document Type".into(),
+                ..Default::default()
+            },
+            SapElement {
+                id: "wnd[0]/sbar".into(),
+                kind: "GuiStatusbar".into(),
+                text: "Standard Order 4711 has been saved".into(),
+                ..Default::default()
+            },
+        ]));
+
+        let parts = d.surface_parts().expect("parts");
+        let seen: Vec<(&str, &str, &str)> = parts
+            .iter()
+            .map(|p| (p.id.as_str(), p.kind.as_str(), p.text.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("wnd[0]", "GuiMainWindow", "Create Standard Order: Overview"),
+                ("wnd[0]/usr/ctxtVBAK-AUART", "GuiCTextField", "OR"),
+                (
+                    "wnd[0]/usr/ctxtVBAK-AUART",
+                    "GuiCTextField",
+                    "Sales Document Type"
+                ),
+                (
+                    "wnd[0]/sbar",
+                    "GuiStatusbar",
+                    "Standard Order 4711 has been saved"
+                ),
+            ],
+            "a closed menu is not surface text"
+        );
+        assert_eq!(
+            d.surface_text().expect("surface"),
+            "Create Standard Order: Overview\nOR\nSales Document Type\n\
+             Standard Order 4711 has been saved",
+            "the surface text is exactly its parts, joined"
         );
     }
 

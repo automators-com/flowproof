@@ -24,6 +24,14 @@ together).
   trace format documents. All 11 committed example traces failed
   validation on those steps alone. Traces are unchanged; tools that validate
   them against `trace-v1.schema.json` now accept what the engine writes.
+- **A SAP page check records where it found its text.** `page shows X` on SAP
+  GUI passes when X is anywhere on the screen, and the trace kept no record of
+  where: the window title, the status bar or a field. Exporters that verify one
+  control at a time, such as Tosca, could not map these checks. When exactly
+  one control held X, the step now carries `observed.found_in` with that
+  control's scripting id and type (`wnd[0]/sbar`, `GuiStatusbar`). It names a
+  place, never what it showed, and replay still checks the whole screen
+  (#906).
 
 - **A click that leaves the page still records what it clicked.** The
   recorder notes each target's kind (`button`, `input[text]`, …) under

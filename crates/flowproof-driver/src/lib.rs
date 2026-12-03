@@ -29,8 +29,8 @@ pub use app::{
     visible_now, A11yHints, AppDriver, AppTarget, CellHints, CellQuery, CookieFacts, CookieProbe,
     DebugBundle, DialogArm, DialogDisposition, FailureScreen, FiredDialog, FrameProbe, FrameQuery,
     KeyMod, LoginCredentials, NoOpDriver, PixelRect, PopupText, ScopeHints, ScopeQuery, ScrollTo,
-    StatusMessage, UiaAppDriver, UiaSelector, WebBrowserConfig, WebClock, WebMock, WebRandom,
-    WebSession, WebViewport, COUNT_DIAGNOSTIC_CAP, STABILITY_INTERVAL, STYLE_PROPS,
+    StatusMessage, SurfacePart, UiaAppDriver, UiaSelector, WebBrowserConfig, WebClock, WebMock,
+    WebRandom, WebSession, WebViewport, COUNT_DIAGNOSTIC_CAP, STABILITY_INTERVAL, STYLE_PROPS,
 };
 pub use backend::PlatformBackend;
 pub use recording::{

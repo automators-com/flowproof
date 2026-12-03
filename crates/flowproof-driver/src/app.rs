@@ -160,6 +160,18 @@ pub struct ScopeQuery {
     /// the anchor text has since changed (the `row_id` analog).
     pub container_id: Option<String>,
 }
+/// One text a surface reading includes, with the control it came from
+/// (see [`AppDriver::surface_parts`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SurfacePart {
+    /// The control's id on its surface (SAP: `wnd[0]/sbar`).
+    pub id: String,
+    /// The control's type (SAP: `GuiStatusbar`).
+    pub kind: String,
+    /// One text the surface reading includes from it: its text or tooltip.
+    pub text: String,
+}
+
 /// An element inside a SAME-ORIGIN iframe. `frame` names the frame the way
 /// any target names itself: a human anchor matched against the iframe's
 /// title/name/id/aria-label, or an explicit `css:<selector>`. The inner
@@ -643,6 +655,14 @@ pub trait AppDriver {
     /// unique, stable-looking id or name.
     fn native_hint(&mut self, _selector: &UiaSelector) -> Result<Option<String>, DriverError> {
         Ok(None)
+    }
+
+    /// The pieces [`AppDriver::surface_text`] joins, each with the control
+    /// it came from, so a page check can say which control held its text
+    /// (#906). Empty (the default) when the driver cannot attribute text to
+    /// controls; the recorder then records no `found_in`.
+    fn surface_parts(&mut self) -> Result<Vec<SurfacePart>, DriverError> {
+        Ok(Vec::new())
     }
 
     /// Record-time description of the just-resolved `selector`: what kind of
@@ -2092,6 +2112,10 @@ impl AppDriver for Box<dyn AppDriver> {
         selector: &UiaSelector,
     ) -> Result<Option<flowproof_trace::format::Fingerprint>, DriverError> {
         (**self).fingerprint(selector)
+    }
+
+    fn surface_parts(&mut self) -> Result<Vec<SurfacePart>, DriverError> {
+        (**self).surface_parts()
     }
 
     fn failure_screen(&mut self) -> Option<FailureScreen> {

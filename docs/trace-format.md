@@ -346,6 +346,13 @@ already follows.
   options; other adapters leave it absent for now. An older engine's `heal`
   rewrites steps through its own model and drops the field from the steps
   it promotes.
+  A page check (`page shows X`) can also carry `found_in`: the one control
+  whose text held X when the check passed at record time, as `id` (on SAP
+  GUI, the scripting id such as `wnd[0]/sbar`) and `kind` (the control type,
+  such as `GuiStatusbar`). It names a place, never what it showed. It is
+  absent when X spanned controls or appeared in more than one, and on
+  adapters that cannot attribute text to controls (only SAP GUI can today).
+  The check itself stays page-wide.
 - `spec_step` (optional): which step of the spec's `steps:` produced this
   one, counted from 1 the way a person reads the file. Each step inside an
   `in:` block counts on its own; a `when:` or `repeat:` block counts once,

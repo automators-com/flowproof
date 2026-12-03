@@ -411,6 +411,24 @@ pub struct Step {
 pub struct Observed {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<Fingerprint>,
+    /// For a page check (`page shows X`): the one control whose text held X
+    /// when the check passed at record time (#906). The check itself stays
+    /// page-wide; this only tells an exporter that verifies one control at
+    /// a time - Tosca, for instance - which control to verify. Absent when
+    /// X spanned controls or appeared in more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found_in: Option<FoundIn>,
+}
+
+/// A control named by its place in the app, never by what it showed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundIn {
+    /// The control's id on its surface: for SAP GUI, the scripting id
+    /// relative to the session (`wnd[0]/sbar`, `wnd[0]/usr/txtRV50A-VBELN`).
+    pub id: String,
+    /// What the control is: for SAP GUI, its type (`GuiStatusbar`,
+    /// `GuiMainWindow`, `GuiTextField`).
+    pub kind: String,
 }
 
 /// Labels, never values: every field describes the control, none carries
