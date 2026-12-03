@@ -156,6 +156,8 @@ pub struct MockAppDriver {
     pub loading_reads: Option<u32>,
     /// Element key -> what `a11y_hint` reads for it. Absent = no hint.
     pub a11y: HashMap<String, A11yHints>,
+    /// Element key -> the CSS `native_hint` reads for it. Absent = none.
+    pub native: HashMap<String, String>,
     /// What `page_size` answers: width, height, device pixel ratio.
     pub page_size: Option<(u32, u32, f64)>,
     /// A form whose fields sit BELOW their labels: `typed_value_arrived`
@@ -539,6 +541,15 @@ impl AppDriver for MockAppDriver {
             .or(selector.css.as_ref())
             .or(selector.name.as_ref());
         Ok(key.and_then(|key| self.a11y.get(key)).cloned())
+    }
+
+    fn native_hint(&mut self, selector: &UiaSelector) -> Result<Option<String>, DriverError> {
+        let key = selector
+            .automation_id
+            .as_ref()
+            .or(selector.css.as_ref())
+            .or(selector.name.as_ref());
+        Ok(key.and_then(|key| self.native.get(key)).cloned())
     }
 
     fn page_size(&mut self) -> Result<Option<(u32, u32, f64)>, DriverError> {
