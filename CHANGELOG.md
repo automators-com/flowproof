@@ -6,6 +6,18 @@ together).
 
 ## Unreleased
 
+- **Vision mode reads text correctly again on a fresh machine.** Since
+  0.23.33 the OCR models were downloaded from the ocrs author's Hugging Face
+  repository, which holds the original January 2024 models. This ocrs misreads
+  with them, so on macOS and Linux every machine without an older cached copy
+  got wrong OCR, and CI's vision tests failed from the day its cache expired.
+  The engine now downloads the current models (published 2026-09-13) from a
+  release of this repository, checks each against its pinned SHA-256 before
+  installing or using it, and installs through a temp file of its own, so two
+  installs at once no longer fail with "No such file or directory" or leave a
+  half-written model. Models are cached as `.onnx`; an older `.rten` cache is
+  no longer used and the models are downloaded once more.
+
 - **The trace schema accepts steps without selectors.** It required every
   step to have at least one, while page checks, key presses, launches,
   downloads and typing into the focused element are recorded with none, as the
@@ -39,6 +51,22 @@ together).
   else, it is now asked once to click the named element directly. A model
   that stands by its pick is believed, and a menu that has to be opened first
   is untouched, because then the label is not on the screen yet (#913).
+- **Fields inside a frame, table cells and scoped targets note what they
+  are.** The recorder notes each target's kind (`input[text]`, `button`, …)
+  under `observed.fingerprint`, but skipped targets inside a same-origin
+  iframe, table cells and targets scoped to a container. That covers every SAP
+  WebGUI field inside the Fiori launchpad, so exporters that type controls by
+  kind could not export those steps. A framed target is now described through
+  the frame's own resolver, the same one its actions use, and a cell or scoped
+  target through the element it resolves to (#910). As before, labels are
+  read, never values, and replay is unchanged.
+- **A Fiori control's step names its UI5 class.** On a SAPUI5 page, a
+  control's root element is typed by the control, not by its tag: a launchpad
+  tile renders as `<a role="link">`, yet Tosca drives it as the tile's Button
+  and finds no Link there. When a step's target is a UI5 control's root
+  element, `observed.fingerprint` now carries `ui5_type` (for example
+  `sap.m.GenericTile`), so exporters can type it the way those tools do
+  (#912). It is a class name, never a value, and absent everywhere else.
 
 ## 0.26.0
 

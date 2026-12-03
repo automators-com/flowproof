@@ -452,6 +452,12 @@ pub struct Fingerprint {
     /// Web: the origin. SAP: the transaction code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// Web: the SAPUI5 control class (`sap.m.GenericTile`) when the target
+    /// is a UI5 control's own root element. Such an element is typed by its
+    /// control, not its tag: a tile renders as `<a role="link">`, yet tools
+    /// like Tosca drive it as the tile's Button (#912). Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui5_type: Option<String>,
 }
 
 /// The `repeat:` block a step was recorded inside. STRICTLY ADDITIVE, like
