@@ -6,6 +6,60 @@ together).
 
 ## Unreleased
 
+- **Vision mode reads text correctly again on a fresh machine.** Since
+  0.23.33 the OCR models were downloaded from the ocrs author's Hugging Face
+  repository, which holds the original January 2024 models. This ocrs misreads
+  with them, so on macOS and Linux every machine without an older cached copy
+  got wrong OCR, and CI's vision tests failed from the day its cache expired.
+  The engine now downloads the current models (published 2026-09-13) from a
+  release of this repository, checks each against its pinned SHA-256 before
+  installing or using it, and installs through a temp file of its own, so two
+  installs at once no longer fail with "No such file or directory" or leave a
+  half-written model. Models are cached as `.onnx`; an older `.rten` cache is
+  no longer used and the models are downloaded once more.
+
+- **The trace schema accepts steps without selectors.** It required every
+  step to have at least one, while page checks, key presses, launches,
+  downloads and typing into the focused element are recorded with none, as the
+  trace format documents. All 11 committed example traces failed
+  validation on those steps alone. Traces are unchanged; tools that validate
+  them against `trace-v1.schema.json` now accept what the engine writes.
+
+- **A click that leaves the page still records what it clicked.** The
+  recorder notes each target's kind (`button`, `input[text]`, …) under
+  `observed.fingerprint`, but it read the target after the action had run. A
+  click that submits a form or navigates, such as Fiori's "Log On", had taken
+  its own target off the page by then and recorded nothing, so exporters that
+  type controls by kind could not export the step. The fingerprint is now read
+  before the action, and afterwards only when the target appeared while the
+  action waited for it (#910). Replay is unchanged: the fingerprint is never a
+  locator.
+- **`Click "X"` clicks X when X is on the screen.** Recording the Fiori
+  launchpad's `Click "Procurement Overview"`, the model first clicked the
+  shell's "Home - Show All My Apps" button, which opened a menu, then pressed
+  Escape and clicked the tile. All three were kept, so replay opened and closed
+  a menu before every real click. When a step is a click on one quoted label,
+  the label is on the screen, and the model's first click goes to something
+  else, it is now asked once to click the named element directly. A model
+  that stands by its pick is believed, and a menu that has to be opened first
+  is untouched, because then the label is not on the screen yet (#913).
+- **Fields inside a frame, table cells and scoped targets note what they
+  are.** The recorder notes each target's kind (`input[text]`, `button`, …)
+  under `observed.fingerprint`, but skipped targets inside a same-origin
+  iframe, table cells and targets scoped to a container. That covers every SAP
+  WebGUI field inside the Fiori launchpad, so exporters that type controls by
+  kind could not export those steps. A framed target is now described through
+  the frame's own resolver, the same one its actions use, and a cell or scoped
+  target through the element it resolves to (#910). As before, labels are
+  read, never values, and replay is unchanged.
+- **A Fiori control's step names its UI5 class.** On a SAPUI5 page, a
+  control's root element is typed by the control, not by its tag: a launchpad
+  tile renders as `<a role="link">`, yet Tosca drives it as the tile's Button
+  and finds no Link there. When a step's target is a UI5 control's root
+  element, `observed.fingerprint` now carries `ui5_type` (for example
+  `sap.m.GenericTile`), so exporters can type it the way those tools do
+  (#912). It is a class name, never a value, and absent everywhere else.
+
 ## 0.26.0
 
 - **`flowproof mcp install --codex` registers the server with Codex.** Codex

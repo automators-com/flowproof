@@ -333,11 +333,15 @@ already follows.
   the step unchanged. Today it carries `fingerprint`, with optional `kind`
   (web: tag plus input type or role; SAP: control type), `name` (the `name`
   attribute, or SAP's technical name), `label`, `title` (page title, or the
-  active SAP window's caption) and `app` (origin, or transaction code), each
-  capped at 80 characters. Labels, never values: a field that contains a
+  active SAP window's caption), `app` (origin, or transaction code) and, on
+  the web, `ui5_type` (the SAPUI5 control class, such as
+  `sap.m.GenericTile`, when the target is that control's root element; a
+  dotted class name, nothing else), each capped at 80 characters. Labels, never values: a field that contains a
   value one of the flow's `${VAR}` references resolves to is dropped at
-  record time, not stored. The web adapter fills it for plain targets (not
-  cells, scoped containers or frames), reading visible text only from
+  record time, not stored. The web adapter fills it for every target: a
+  plain one, a table cell or scoped container's resolved element, and one
+  inside a same-origin frame (whose `title` and `app` are still the tab's
+  page), reading visible text only from
   controls whose text is their label, never an input's value or a select's
   options; other adapters leave it absent for now. An older engine's `heal`
   rewrites steps through its own model and drops the field from the steps
@@ -448,7 +452,10 @@ already follows.
   That is a forward-compat note, not a format break. Web-only: non-web adapters
   reject a step carrying `dialog`, since a native desktop message box is a
   real window driven by ordinary steps.
-- `selectors`: the ladder, ordered deterministic-first. Tiers:
+- `selectors`: the ladder, ordered deterministic-first. It is empty for a
+  step that acts on no element: a page check (`page shows X`, a
+  surface-scoped assert), `press_key`, `launch`, `capture_download`, and
+  `type_text` into the focused element. Tiers:
   1. `a11y`: role + accessible name (+ nearest named ancestor when that pair
      alone isn't unique), read from the browser's own computed
      accessibility tree (Chrome DevTools Protocol
