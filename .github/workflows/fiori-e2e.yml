@@ -3,10 +3,8 @@ name: Fiori E2E (real launchpad)
 # Fiori's counterpart to sap-e2e.yml (#575): the fake engine and the COM
 # simulator prove the SAP GUI path on every push via ci.yml, but nothing
 # replays examples/fiori/ against a live Fiori launchpad. This workflow is
-# that leg — real browser, real launchpad — so it needs the self-hosted `sap`
-# runner (same box, same reachable reference system) and stays out of the
-# pull_request path for the same reason sap-e2e.yml does: fork PRs must
-# never reach a real system.
+# It runs against the live reference system from a hosted Windows runner.
+# Fork pull requests must never reach the live system.
 on:
   workflow_dispatch:
   schedule:
@@ -21,16 +19,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # This runner has Edge, not Chrome — Edge is Chromium under a different
-  # shell and speaks the same DevTools Protocol the web adapter drives, so
-  # it's a drop-in for the CHROME env var (see web.rs). Default install path
-  # for a 64-bit Windows install of Edge.
+  # Use the Edge installation on the Windows image for browser replay.
   CHROME: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
 
 jobs:
   fiori-e2e:
     name: fiori_e2e (real Fiori launchpad)
-    runs-on: [self-hosted, sap]
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       # Cheap outage gate: if the shared reference SAP/Fiori system is down,
