@@ -4347,9 +4347,20 @@ fn record_steps<D: AppDriver, C: ModelClient>(
             // What the target is, read BEFORE the action runs (#910). A click
             // that submits or navigates takes its own target off the page, so
             // a read afterwards finds nothing - and those clicks are the ones
-            // exporters most need to type. Best-effort, like the read after.
-            let observed_before =
-                action_selector(&action).and_then(|uia| driver.fingerprint(&uia).ok().flatten());
+            // exporters most need to type. The a11y hint and the native id
+            // have the exact same problem - a `<button>Login</button>` that
+            // submits a form was leaving no a11y/native rung either - so all
+            // three reads move to before the action, best-effort throughout,
+            // with a post-action read kept as a fallback for the case the
+            // target only appeared while the action waited for it.
+            let (observed_before, a11y_before, native_before) = match action_selector(&action) {
+                Some(uia) => (
+                    driver.fingerprint(&uia).ok().flatten(),
+                    driver.a11y_hint(&uia).ok().flatten(),
+                    driver.native_hint(&uia).ok().flatten(),
+                ),
+                None => (None, None, None),
+            };
             // A folded-in dialog is armed BEFORE the trigger dispatches: a JS
             // dialog blocks JS synchronously, so the one-shot handler must be
             // in place before the click opens it. The `${VAR}` in a prompt
@@ -5375,16 +5386,23 @@ fn record_steps<D: AppDriver, C: ModelClient>(
             }
             // H1's fix: an a11y-tier selector alongside whatever rung the
             // ladder already recorded, web-only and best-effort - absent
-            // when the target has no meaningful accessible name.
+            // when the target has no meaningful accessible name. Prefer the
+            // read taken before the action (#910) so a navigating click's
+            // target still gets its a11y rung.
             if let Some(uia) = action_selector(&action) {
-                if let Ok(Some(hints)) = driver.a11y_hint(&uia) {
+                if let Some(hints) = a11y_before.or_else(|| driver.a11y_hint(&uia).ok().flatten()) {
                     if let Some(step) = steps.last_mut() {
                         enrich_a11y_hint(step, &hints);
                     }
                 }
                 // #907: the element's own id, so a label-resolved target
-                // exports to tools that address controls technically.
-                if let Ok(Some(css)) = driver.native_hint(&uia) {
+                // exports to tools that address controls technically. Same
+                // before-then-after fallback as the a11y hint, for the same
+                // reason: a `<button>Login</button>` that submits a form was
+                // leaving no native rung when it was only read after the
+                // click.
+                if let Some(css) = native_before.or_else(|| driver.native_hint(&uia).ok().flatten())
+                {
                     if let Some(step) = steps.last_mut() {
                         enrich_native_hint(step, &css, &fingerprint_secrets);
                     }
@@ -8677,9 +8695,12 @@ steps:
     }
 
     /// #910: a click that submits or navigates takes its own target off the
-    /// page. The fingerprint is read before the click, so the step still
-    /// says what was clicked - the Fiori "Log On" button recorded no kind
-    /// when it was read only afterwards.
+    /// page. The fingerprint, the a11y hint and the native id are all read
+    /// before the click, so the step still says what was clicked - the
+    /// herokuapp `<button>Login</button>` was recording no a11y / native
+    /// rung when they were only read after a navigating click, and the
+    /// Tosca export the exporter builds from those rungs then had nothing
+    /// to identify the button with.
     #[test]
     fn a_click_that_removes_its_target_still_records_what_it_clicked() {
         let spec = FlowSpec::parse(
@@ -8696,6 +8717,16 @@ steps:
                 ..Default::default()
             },
         );
+        driver.a11y.insert(
+            "#login".into(),
+            flowproof_driver::A11yHints {
+                role: "button".into(),
+                name: "Log On".into(),
+                ancestor_role: None,
+                ancestor_name: None,
+            },
+        );
+        driver.native.insert("#login".into(), "#login".into());
         let out = std::env::temp_dir().join("flowproof-fingerprint-leaves.trace.jsonl");
         record(&spec, &mut driver, &out).expect("records");
         assert_eq!(driver.invoked, ["#login"], "the click ran");
@@ -8711,10 +8742,35 @@ steps:
             };
         let seen = step
             .observed
+            .clone()
             .and_then(|o| o.fingerprint)
             .expect("the clicked target is observed");
         assert_eq!(seen.kind.as_deref(), Some("button"));
         assert_eq!(seen.label.as_deref(), Some("Log On"));
+        // #910's a11y half: the ladder has an a11y rung for the clicked
+        // button even though it's gone post-click. Checked with the
+        // `a11y` tier string an exporter actually reads.
+        let has_a11y_rung = step.selectors.iter().any(|s| {
+            matches!(&s.tier, flowproof_trace::SelectorTier::A11y)
+                && s.payload.get("role").and_then(|v| v.as_str()) == Some("button")
+                && s.payload.get("name").and_then(|v| v.as_str()) == Some("Log On")
+        });
+        assert!(
+            has_a11y_rung,
+            "navigating click must still carry its a11y rung; got {:?}",
+            step.selectors,
+        );
+        // #907's native-id half: the ladder has the clicked element's own
+        // id even though it's gone post-click.
+        let has_native_rung = step.selectors.iter().any(|s| {
+            matches!(&s.tier, flowproof_trace::SelectorTier::NativeId)
+                && s.payload.get("css").and_then(|v| v.as_str()) == Some("#login")
+        });
+        assert!(
+            has_native_rung,
+            "navigating click must still carry its native_id rung; got {:?}",
+            step.selectors,
+        );
         std::fs::remove_file(&out).ok();
     }
 
