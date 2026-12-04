@@ -535,12 +535,18 @@ impl AppDriver for MockAppDriver {
     }
 
     fn a11y_hint(&mut self, selector: &UiaSelector) -> Result<Option<A11yHints>, DriverError> {
+        // Match the real web adapter: a hint is read from the element on
+        // screen, so an element the previous action already took off the
+        // page describes nothing - same discipline as `fingerprint`.
         let key = selector
             .automation_id
             .as_ref()
             .or(selector.css.as_ref())
             .or(selector.name.as_ref());
-        Ok(key.and_then(|key| self.a11y.get(key)).cloned())
+        Ok(key
+            .filter(|k| self.elements.contains(*k))
+            .and_then(|key| self.a11y.get(key))
+            .cloned())
     }
 
     fn native_hint(&mut self, selector: &UiaSelector) -> Result<Option<String>, DriverError> {
@@ -549,7 +555,10 @@ impl AppDriver for MockAppDriver {
             .as_ref()
             .or(selector.css.as_ref())
             .or(selector.name.as_ref());
-        Ok(key.and_then(|key| self.native.get(key)).cloned())
+        Ok(key
+            .filter(|k| self.elements.contains(*k))
+            .and_then(|key| self.native.get(key))
+            .cloned())
     }
 
     fn page_size(&mut self) -> Result<Option<(u32, u32, f64)>, DriverError> {
