@@ -1071,7 +1071,7 @@ mod tests {
             Cell::new((2, 1), Data::Float(30.0)),
             Cell::new((2, 2), Data::String("USD".to_string())),
         ];
-        Range::from_sparse(cells)
+        Range::from_sparse(cells).expect("fixture cells are within calamine's cell limit")
     }
 
     #[test]
