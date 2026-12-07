@@ -21,13 +21,16 @@
 //! `claude_desktop_config.json` (`mcpServers`, no `type`) from its folder
 //! under the platform config directory, and starts every local server in
 //! `/` with the user's login-shell PATH (seen in its MCP log on macOS,
-//! 2026-11-25). `--claude-desktop` writes that file instead.
+//! 2026-11-25). `--claude-desktop` writes that file instead. On Windows the
+//! Microsoft Store build keeps its folder under `%LOCALAPPDATA%` rather than
+//! `%APPDATA%\Claude` (seen on Windows 11, 2026-12-04); see
+//! [`desktop_dir`].
 //!
 //! `--command` writes a given engine path in place of `flowproof`, for an
 //! engine that is not on PATH: Flowproof Desktop passes the one it bundles
 //! (its plan 007). `--remove` takes the entry out again.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
@@ -128,8 +131,7 @@ pub(crate) fn cmd_install(clients: &Clients, options: &Options) -> Result<u8, St
         }
     }
     if clients.claude_desktop {
-        let dir = dirs::config_dir().ok_or("could not find this machine's config folder")?;
-        let path = desktop_config(&dir);
+        let path = desktop_config_path()?;
         let launch = options.command.map_or(Launch::Bare, Launch::Path);
         if options.remove {
             let verb = if uninstall(&path, &entry(false, launch), options.force)? {
@@ -215,6 +217,64 @@ fn launch<'a>(root: &Path, command: Option<&'a str>) -> Launch<'a> {
 
 fn desktop_config(config_dir: &Path) -> std::path::PathBuf {
     config_dir.join("Claude").join("claude_desktop_config.json")
+}
+
+/// The Claude desktop app's settings file on this machine.
+fn desktop_config_path() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let local = dirs::data_local_dir();
+    #[cfg(not(windows))]
+    let local: Option<PathBuf> = None;
+    let dir = desktop_dir(local.as_deref(), dirs::config_dir().as_deref())
+        .ok_or("could not find this machine's config folder")?;
+    Ok(dir.join("claude_desktop_config.json"))
+}
+
+/// The folder the Claude desktop app reads its settings from. Elsewhere that
+/// is `<config dir>/Claude`. On Windows, `local` (`%LOCALAPPDATA%`) adds the
+/// Microsoft Store build's folders ahead of `%APPDATA%\Claude`, which that
+/// build leaves with only leftovers:
+/// `Claude-Data\claude_<id>` in current builds, then
+/// `Packages\Claude_<id>\LocalCache\Roaming\Claude` where Windows redirected
+/// `%APPDATA%` for older ones. The first folder with a settings file wins,
+/// then the first that exists (Claude makes it on first start), then
+/// `<config dir>/Claude`.
+fn desktop_dir(local: Option<&Path>, config_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(local) = local {
+        dirs.extend(claude_children(&local.join("Claude-Data")));
+        dirs.extend(
+            claude_children(&local.join("Packages"))
+                .into_iter()
+                .map(|p| p.join("LocalCache").join("Roaming").join("Claude")),
+        );
+    }
+    let classic = config_dir.map(|d| d.join("Claude"));
+    dirs.extend(classic.clone());
+    dirs.iter()
+        .find(|d| d.join("claude_desktop_config.json").is_file())
+        .or_else(|| dirs.iter().find(|d| d.is_dir()))
+        .cloned()
+        .or(classic)
+}
+
+/// Sub-folders of `dir` named `claude_<id>` (any case), sorted.
+fn claude_children(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .to_lowercase()
+                .starts_with("claude_")
+                && e.path().is_dir()
+        })
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out
 }
 
 fn on_path(name: &str) -> bool {
@@ -530,6 +590,66 @@ mod tests {
             json!({ "command": "flowproof", "args": ["mcp"] })
         );
         assert!(!install(&path, &bare, false).expect("again"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn claude_desktop_settings_outside_windows_are_under_the_config_dir() {
+        let dir = temp_dir("desktop-dir-unix");
+        assert_eq!(desktop_dir(None, Some(&dir)), Some(dir.join("Claude")));
+        assert_eq!(desktop_dir(None, None), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_store_builds_folder_wins_over_leftovers_in_app_data() {
+        // `local` stands for %LOCALAPPDATA%, `roaming` for %APPDATA%.
+        let dir = temp_dir("desktop-dir-store");
+        let (local, roaming) = (dir.join("Local"), dir.join("Roaming"));
+        let data = local.join("Claude-Data").join("claude_abc123");
+        let redirected = local
+            .join("Packages")
+            .join("Claude_abc123")
+            .join("LocalCache")
+            .join("Roaming")
+            .join("Claude");
+        for folder in [&data, &redirected, &roaming.join("Claude")] {
+            std::fs::create_dir_all(folder).expect("folder");
+        }
+        // A package whose name only starts like Claude's is not Claude.
+        std::fs::create_dir_all(local.join("Packages").join("ClaudeHelper.Other")).expect("folder");
+        // No settings file anywhere yet: the current Store folder.
+        assert_eq!(
+            desktop_dir(Some(&local), Some(&roaming)),
+            Some(data.clone())
+        );
+        // The folder that already has Claude's settings wins.
+        std::fs::write(redirected.join("claude_desktop_config.json"), "{}").expect("write");
+        assert_eq!(
+            desktop_dir(Some(&local), Some(&roaming)),
+            Some(redirected.clone())
+        );
+        std::fs::write(data.join("claude_desktop_config.json"), "{}").expect("write");
+        assert_eq!(desktop_dir(Some(&local), Some(&roaming)), Some(data));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_classic_windows_install_keeps_app_data() {
+        let dir = temp_dir("desktop-dir-classic");
+        let (local, roaming) = (dir.join("Local"), dir.join("Roaming"));
+        std::fs::create_dir_all(roaming.join("Claude")).expect("folder");
+        std::fs::create_dir_all(&local).expect("folder");
+        assert_eq!(
+            desktop_dir(Some(&local), Some(&roaming)),
+            Some(roaming.join("Claude"))
+        );
+        // Without any Claude folder, the classic one is made.
+        std::fs::remove_dir_all(roaming.join("Claude")).expect("remove");
+        assert_eq!(
+            desktop_dir(Some(&local), Some(&roaming)),
+            Some(roaming.join("Claude"))
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
