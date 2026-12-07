@@ -164,3 +164,40 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist
+
+  # The GitHub Release used to be created by hand after the tag, and the hand
+  # kept skipping it — the Releases page jumped from 0.23.10 straight to 0.27.0
+  # (#691, #930). Tag-triggered runs now cut the Release themselves, with the
+  # version's CHANGELOG section as the body. Manual dispatches skip it: there
+  # is no tag to pin the Release to.
+  github-release:
+    name: Create GitHub Release
+    needs: publish
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract this version's CHANGELOG section
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            $0 == "## " v { flag = 1; next }
+            /^## / && flag { exit }
+            flag { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "::error::no '## $version' section in CHANGELOG.md — add one before tagging"
+            exit 1
+          fi
+          echo "--- release-notes.md ---"
+          cat release-notes.md
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "FlowProof ${GITHUB_REF_NAME#v}" \
+            --notes-file release-notes.md
