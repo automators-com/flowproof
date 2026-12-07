@@ -215,6 +215,8 @@ fn launch<'a>(root: &Path, command: Option<&'a str>) -> Launch<'a> {
     }
 }
 
+/// The classic `<config dir>/Claude` settings file, for the tests that write one.
+#[cfg(test)]
 fn desktop_config(config_dir: &Path) -> std::path::PathBuf {
     config_dir.join("Claude").join("claude_desktop_config.json")
 }
