@@ -5213,7 +5213,7 @@ mod tests {
 
     #[test]
     fn a_change_back_to_a_version_already_run_is_run_unchanged() {
-        let tried: serde_yaml::Value = serde_yaml::from_str(FLOW).unwrap();
+        let tried: serde_yaml::Value = serde_yaml::from_str(FLOW).expect("the test flow parses");
         let same = next_run(
             FLOW,
             "Click \"Export to PDF\"",
