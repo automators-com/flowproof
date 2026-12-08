@@ -65,9 +65,9 @@ Disable automatic repair when you want the original failure immediately:
 flowproof record shop.flow.yaml --no-repair
 ```
 
-With `FLOWPROOF_PROGRESS=1`, each attempt prints `[REPAIR]` lines on stderr
-for what the model answered and a `[RETRY] N of M` line for the run that
-follows.
+With `FLOWPROOF_PROGRESS=1`, each attempt prints `[RETRY] N of M` lines on
+stderr: one when it asks the model for a fix, and one with the model's answer
+and the run that follows.
 
 ## Healing a stale trace
 

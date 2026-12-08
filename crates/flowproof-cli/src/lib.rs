@@ -1405,15 +1405,22 @@ impl RepairBudget {
     }
 }
 
-/// A repair line in the desktop's live log, beside the `[PROGRESS]` stage
-/// lines and on the same opt-in: `[REPAIR]` for what the model answered,
-/// `[RETRY]` for each run that follows. One line each, whatever the model
+/// One line of an attempt in the desktop's live log, beside the `[PROGRESS]`
+/// stage lines and on the same opt-in. Every line of an attempt carries its
+/// number - `[RETRY] 2 of 5 · …` - so asking the model, its answer and the
+/// run that follows read as one retry. One line each, whatever the model
 /// wrote.
-fn repair_line(tag: &str, message: &str) {
+fn retry_line(attempt: usize, max: usize, message: &str) {
     if std::env::var("FLOWPROOF_PROGRESS").as_deref() == Ok("1") {
         let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
-        eprintln!("[{tag}] {message}");
+        eprintln!("[RETRY] {attempt} of {max} · {message}");
     }
+}
+
+/// `text` without its closing full stop, so a model's sentence can be
+/// followed by one of ours without doubling it.
+fn without_full_stop(text: &str) -> &str {
+    text.trim_end().trim_end_matches('.')
 }
 
 /// What the loop runs after a failure, from the model's answer.
@@ -1541,10 +1548,7 @@ fn run_repair_loop(
                     }
                     _ => passed_intents(&err.completed),
                 };
-                repair_line(
-                    "REPAIR",
-                    &format!("Asking AI for a fix · attempt {attempt} of {max}"),
-                );
+                retry_line(attempt, max, "Asking AI for a fix");
                 let answer = flowproof_agent::propose_patch(
                     &mut client,
                     &raw,
@@ -1583,24 +1587,23 @@ fn run_repair_loop(
                     rationale: Some(rationale.clone()),
                     applied: true,
                 });
-                repair_line(
-                    "REPAIR",
-                    &format!(
-                        "AI changed \"{}\": {rationale}",
-                        ctx.failing_intent.as_deref().unwrap_or_default()
-                    ),
-                );
                 let passed = (!err.completed.is_empty()).then(|| err.completed.clone());
-                repair_line(
-                    "RETRY",
-                    &match &passed {
-                        Some(steps) => format!(
-                            "{attempt} of {max} · running the changed flow, replaying {} recorded step{} first",
-                            steps.len(),
-                            if steps.len() == 1 { "" } else { "s" }
-                        ),
-                        None => format!("{attempt} of {max} · running the changed flow"),
-                    },
+                let replaying = match &passed {
+                    Some(steps) => format!(
+                        ", replaying {} recorded step{} first",
+                        steps.len(),
+                        if steps.len() == 1 { "" } else { "s" }
+                    ),
+                    None => String::new(),
+                };
+                retry_line(
+                    attempt,
+                    max,
+                    &format!(
+                        "AI changed \"{}\": {}. Running the changed flow{replaying}",
+                        ctx.failing_intent.as_deref().unwrap_or_default(),
+                        without_full_stop(rationale)
+                    ),
                 );
                 passed
             }
@@ -1616,13 +1619,13 @@ fn run_repair_loop(
                     rationale: Some(note.clone()),
                     applied: false,
                 });
-                repair_line(
-                    "REPAIR",
-                    &format!("{note}. Running the flow again anyway; it may fail the same way."),
-                );
-                repair_line(
-                    "RETRY",
-                    &format!("{attempt} of {max} · running the flow again from the start"),
+                retry_line(
+                    attempt,
+                    max,
+                    &format!(
+                        "{}. Running the flow again from the start; it may fail the same way",
+                        without_full_stop(note)
+                    ),
                 );
                 None
             }
@@ -5176,6 +5179,13 @@ mod tests {
             engine_gap: engine_gap.map(String::from),
             widen_timeout_seconds: None,
         }
+    }
+
+    #[test]
+    fn a_model_sentence_keeps_one_full_stop_before_ours() {
+        assert_eq!(without_full_stop("no such button."), "no such button");
+        assert_eq!(without_full_stop("no such button.. "), "no such button");
+        assert_eq!(without_full_stop("no such button"), "no such button");
     }
 
     /// The model saying a failure cannot be fixed does not end repair: the
