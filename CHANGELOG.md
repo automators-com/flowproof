@@ -4,6 +4,45 @@ All notable changes to flowproof are recorded here. Versions follow the
 workspace version (Rust crates, the Python wheel, and the npm package move
 together).
 
+## 0.28.0
+
+- **Repair while recording now uses every attempt `--repair-attempts` allows.**
+  Repair stopped as soon as the model said a failure couldn't be fixed in the
+  flow, or when the same step failed the same way after a change, then gave the
+  flow one extra run from the start. So with `--repair-attempts 5` a recording
+  often ran only twice more, and the model's verdict, a judgment from one look
+  at the app, decided when testing stopped. Now every attempt is one run, until
+  a run passes or the attempts are spent. When the model's answer changes
+  nothing (it calls the failure unfixable, repeats a change, or proposes one
+  Flowproof refuses), the flow runs again unchanged from the start in a fresh
+  session, and the model is asked again on the next attempt. Only a problem no
+  run can change stops repair sooner. With `FLOWPROOF_PROGRESS=1`, every line of
+  an attempt starts `[RETRY] N of M`: one when it asks the model, and one with
+  the model's answer and the run that follows, ending "Running the flow again
+  from the start; it may fail the same way" when the answer changes nothing.
+  These replace the `[PROGRESS]` lines repair used to print. The repair report
+  no longer has a `fresh_retry` section.
+- **Repair while recording now fixes steps inside `when:`, `repeat:` and `in:`
+  blocks.** When a recording failed on one of those steps, the repair loop
+  looked for it only among the flow's top-level steps. It didn't find it, so it
+  gave up without retrying and without the fresh retry, even though the model
+  had already been asked for a fix. In a multi-app flow every step is inside an
+  `in:` block, so repair never worked there at all. Repair now finds the failing
+  step at any depth and patches it where it is written. The search now reads the
+  flow file rather than the loaded flow, so a step after a top-level `foreach:`
+  is patched in the right place too. The search used to count the expanded
+  `foreach:` entries, which the file doesn't have.
+- **Repair while recording now retries a failing check instead of stopping.**
+  When an `assert:` failed, the model was told only in general terms not to
+  weaken assertions, so it often rewrote what the check expects. The engine
+  refused that edit, and the refusal ended repair: no retry and no fresh retry,
+  so whether a failing check got retried came down to how the model happened to
+  answer. The model is now told up front that a check's expectation is fixed and
+  that it can let the check wait longer. A check without a `within Ns` can now
+  be given one, where before that answer couldn't be applied either. An edit the
+  engine refuses no longer ends repair: the model hears why and tries again
+  within the same `--repair-attempts` limit.
+
 ## 0.27.1
 
 - **`flowproof mcp install --claude-desktop` reaches the Microsoft Store build of Claude on Windows.** It always wrote
