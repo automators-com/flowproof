@@ -140,6 +140,30 @@ pub enum RepairError {
     AssertionProtected(String),
 }
 
+/// Whether the step that failed is a check, read from the flow file. The
+/// error kind cannot say: a click whose target never appears fails as an
+/// unmet assertion too (`assertion 'Click "Export"' does not hold`).
+fn is_check_step(flow_yaml: &str, failing_intent: &str) -> bool {
+    fn find(steps: &serde_yaml::Value, intent: &str) -> Option<bool> {
+        steps.as_sequence()?.iter().find_map(|step| {
+            let matches = serde_yaml::from_value::<SpecStep>(step.clone())
+                .is_ok_and(|s| s.intent() == intent);
+            if matches {
+                return Some(is_assertion(step));
+            }
+            let map = step.as_mapping()?;
+            let inner = map
+                .get("steps")
+                .or_else(|| map.get("repeat")?.get("steps"))?;
+            find(inner, intent)
+        })
+    }
+    serde_yaml::from_str::<serde_yaml::Value>(flow_yaml)
+        .ok()
+        .and_then(|doc| find(doc.get("steps")?, failing_intent))
+        .unwrap_or(false)
+}
+
 /// An `assert...:` step - `assert:`, `assert_sql:`, `assert_api:` and the rest.
 fn is_assertion(step: &serde_yaml::Value) -> bool {
     step.as_mapping().is_some_and(|m| {
@@ -204,6 +228,16 @@ pub fn propose_patch<C: ModelClient + ?Sized>(
          Repair attempt: {} of budget\n",
         ctx.category, ctx.detail, completed_steps, attempt
     );
+    // Told only that a check's expectation is protected, the model kept
+    // rewriting it anyway, and the refused edit ended repair with no retry.
+    // Saying so up front leaves it the two answers that can be applied.
+    if is_check_step(flow_yaml, failing_intent) {
+        user.push_str(
+            "The failing step is a check. What it expects is the test itself and is never \
+             changed: a step_yaml that alters it is refused. If the expected result may only \
+             have appeared late, set widen_timeout_seconds; otherwise set engine_gap.\n",
+        );
+    }
     if !previous_attempts.is_empty() {
         user.push_str(&format!(
             "Previous attempts on this same failure that did NOT fix it: {:?}\n\
@@ -407,6 +441,15 @@ pub fn widen_timeout(
             for (_, v) in map.iter_mut() {
                 if let serde_yaml::Value::String(s) = v {
                     any |= rewrite(s);
+                }
+            }
+            // A check with no window of its own waits the default. Every
+            // `assert:` form takes a trailing `within Ns`, which changes how
+            // long it waits and nothing it expects.
+            if !any {
+                if let Some(serde_yaml::Value::String(s)) = map.get_mut("assert") {
+                    *s = format!("{} within {capped}s", s.trim_end());
+                    any = true;
                 }
             }
             any
@@ -706,6 +749,74 @@ steps:
         let flow = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - Wait until page shows Home within 30s\n";
         let patched = widen_timeout(flow, &[0], 99_999).expect("widen applies");
         assert!(patched.contains("within 120s"), "got: {patched}");
+    }
+
+    #[test]
+    fn widen_timeout_gives_a_check_without_a_window_one() {
+        let flow = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - assert: page shows Order placed\n";
+        let patched = widen_timeout(flow, &[0], 30).expect("widen applies");
+        let doc: serde_yaml::Value = serde_yaml::from_str(&patched).expect("patched yaml parses");
+        assert_eq!(
+            doc["steps"][0]["assert"].as_str(),
+            Some("page shows Order placed within 30s")
+        );
+    }
+
+    /// Records the prompt it was sent and declines to patch.
+    #[derive(Default)]
+    struct ListeningModel {
+        user: String,
+    }
+
+    impl crate::ModelClient for ListeningModel {
+        fn complete(&mut self, _system: &str, user: &str) -> Result<String, crate::AgentError> {
+            self.user = user.to_string();
+            Ok(r#"{"engine_gap": "nothing to try", "rationale": "-"}"#.into())
+        }
+        fn identity(&self) -> (String, String) {
+            ("scripted".into(), "scripted".into())
+        }
+    }
+
+    #[test]
+    fn the_model_is_told_up_front_that_a_check_keeps_its_expectation() {
+        let flow = "name: x\napp: web\nsteps:\n  - assert: page shows Total 10\n";
+        let check = diagnose(&RecordError::AssertMismatch {
+            intent: "page shows Total 10".into(),
+            expected: "the page to show 'Total 10'".into(),
+            actual: "it never did".into(),
+        });
+        let mut model = ListeningModel::default();
+        propose_patch(&mut model, flow, &check, &[], 1, &[]).expect("a proposal comes back");
+        assert!(
+            model.user.contains("The failing step is a check"),
+            "{}",
+            model.user
+        );
+
+        // A click whose target never appears fails as an unmet assertion
+        // too; it is still not a check.
+        let flow = "name: x\napp: web\nsteps:\n  - Click \"Export to PDF\"\n";
+        let click = diagnose(&RecordError::AssertMismatch {
+            intent: "Click \"Export to PDF\"".into(),
+            expected: "'Export to PDF'".into(),
+            actual: "page shows 'Greeter Greet'".into(),
+        });
+        propose_patch(&mut model, flow, &click, &[], 1, &[]).expect("a proposal comes back");
+        assert!(
+            !model.user.contains("The failing step is a check"),
+            "{}",
+            model.user
+        );
+
+        // A check inside a block is found there.
+        let flow = "name: x\napp: web\nsteps:\n  - when: page shows Summary\n    steps:\n      - assert: page shows Total 10\n";
+        propose_patch(&mut model, flow, &check, &[], 1, &[]).expect("a proposal comes back");
+        assert!(
+            model.user.contains("The failing step is a check"),
+            "{}",
+            model.user
+        );
     }
 
     #[test]
