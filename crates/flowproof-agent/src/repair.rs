@@ -18,7 +18,7 @@
 
 use crate::llm::ModelClient;
 use crate::recorder::RecordError;
-use crate::spec::{FlowSpec, SpecStep};
+use crate::spec::SpecStep;
 use crate::AgentError;
 
 /// Bounds on the repair loop. The caller stops after `max_attempts` failed
@@ -50,7 +50,7 @@ pub struct FailureContext {
 /// taxonomy in plan 007 as closely as the current error shapes allow — most
 /// `RecordError` variants do not carry a step index today, only the intent
 /// text, so matching a step back to the spec is done by intent text
-/// (see [`find_step_index`]).
+/// (see [`find_step_path`]).
 pub fn diagnose(err: &RecordError) -> FailureContext {
     match err {
         RecordError::ElementNotFound {
@@ -299,14 +299,73 @@ fn strip_code_fence(s: &str) -> &str {
     s.strip_suffix("```").unwrap_or(s).trim()
 }
 
-/// Find the index of the spec step whose rendered intent matches
-/// `failing_intent`, so the raw YAML's `steps[i]` can be replaced.
-pub fn find_step_index(spec: &FlowSpec, failing_intent: &str) -> Option<usize> {
-    spec.steps.iter().position(|s| s.intent() == failing_intent)
+/// Find the step in the flow file whose rendered intent matches
+/// `failing_intent`: its index in each `steps:` list on the way down,
+/// outermost first. Steps inside `when:`, `in:` and `repeat:` blocks are
+/// searched too, since a recording fails on them under their own intent. It
+/// searches the file as written, not the loaded [`crate::FlowSpec`], whose
+/// expanded `foreach:` entries have no single place in the file to patch.
+pub fn find_step_path(flow_yaml: &str, failing_intent: &str) -> Option<Vec<usize>> {
+    fn walk(steps: &serde_yaml::Value, intent: &str, path: &mut Vec<usize>) -> bool {
+        let Some(steps) = steps.as_sequence() else {
+            return false;
+        };
+        for (i, step) in steps.iter().enumerate() {
+            path.push(i);
+            let matches = serde_yaml::from_value::<SpecStep>(step.clone())
+                .is_ok_and(|s| s.intent() == intent);
+            if matches || block_steps(step).is_some_and(|inner| walk(inner, intent, path)) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let doc: serde_yaml::Value = serde_yaml::from_str(flow_yaml).ok()?;
+    let mut path = Vec::new();
+    walk(doc.get("steps")?, failing_intent, &mut path).then_some(path)
+}
+
+/// The `steps:` list nested in a `when:`, `in:` or `repeat:` step.
+fn block_steps(step: &serde_yaml::Value) -> Option<&serde_yaml::Value> {
+    let map = step.as_mapping()?;
+    map.get("steps").or_else(|| map.get("repeat")?.get("steps"))
+}
+
+fn block_steps_mut(step: &mut serde_yaml::Value) -> Option<&mut serde_yaml::Value> {
+    let map = step.as_mapping_mut()?;
+    if map.contains_key("steps") {
+        return map.get_mut("steps");
+    }
+    map.get_mut("repeat")?.get_mut("steps")
+}
+
+/// The step at `path` (see [`find_step_path`]) in a parsed flow file.
+fn step_at<'a>(
+    doc: &'a mut serde_yaml::Value,
+    path: &[usize],
+) -> Result<&'a mut serde_yaml::Value, RepairError> {
+    let out_of_range = || RepairError::StepNotFound(format!("no step at {path:?}"));
+    let (&last, outer) = path.split_last().ok_or_else(out_of_range)?;
+    let mut list = doc
+        .get_mut("steps")
+        .and_then(|v| v.as_sequence_mut())
+        .ok_or_else(|| {
+            RepairError::BadModelOutput("flow yaml has no `steps:` sequence".to_string())
+        })?;
+    for &i in outer {
+        let here = list;
+        list = here
+            .get_mut(i)
+            .and_then(block_steps_mut)
+            .and_then(|v| v.as_sequence_mut())
+            .ok_or_else(out_of_range)?;
+    }
+    list.get_mut(last).ok_or_else(out_of_range)
 }
 
 /// Apply a proposed patch to the flow's raw YAML source, replacing the
-/// `steps` entry at `step_index` with `patch.step_yaml`. Returns the new
+/// step at `step_path` (see [`find_step_path`]) with `patch.step_yaml`. Returns the new
 /// full document text. This is a whole-document round-trip through
 /// `serde_yaml::Value` rather than a text-level line edit, so it does not
 /// preserve comments or formatting elsewhere in the file — an accepted
@@ -314,7 +373,7 @@ pub fn find_step_index(spec: &FlowSpec, failing_intent: &str) -> Option<usize> {
 /// open questions).
 pub fn apply_patch(
     flow_yaml: &str,
-    step_index: usize,
+    step_path: &[usize],
     step_yaml: &str,
 ) -> Result<String, RepairError> {
     let mut doc: serde_yaml::Value = serde_yaml::from_str(flow_yaml)?;
@@ -329,29 +388,18 @@ pub fn apply_patch(
             replacement = items[0].clone();
         }
     }
-    let steps = doc
-        .get_mut("steps")
-        .and_then(|v| v.as_sequence_mut())
-        .ok_or_else(|| {
-            RepairError::BadModelOutput("flow yaml has no `steps:` sequence".to_string())
-        })?;
-    if step_index >= steps.len() {
-        return Err(RepairError::StepNotFound(format!(
-            "index {step_index} out of range ({} steps)",
-            steps.len()
-        )));
-    }
+    let step = step_at(&mut doc, step_path)?;
     // What a check expects is the test. Told never to weaken an assertion,
     // the model still rewrote `page shows Hello, Ada` - correct - to
     // `Hello Ada!` from an OCR misread of the page (plan 15, finding 8):
     // a repair that edits an expectation until it matches is the exact
     // failure a test exists to catch. Waiting longer stays allowed
     // (`widen_timeout`); changing the expectation does not.
-    if is_assertion(&steps[step_index]) && steps[step_index] != replacement {
-        let written = serde_yaml::to_string(&steps[step_index]).unwrap_or_default();
+    if is_assertion(step) && *step != replacement {
+        let written = serde_yaml::to_string(step).unwrap_or_default();
         return Err(RepairError::AssertionProtected(written.trim().to_string()));
     }
-    steps[step_index] = replacement;
+    *step = replacement;
     serde_yaml::to_string(&doc).map_err(RepairError::Yaml)
 }
 
@@ -365,29 +413,17 @@ fn timeout_pattern() -> &'static regex::Regex {
     RE.get_or_init(|| regex::Regex::new(r"within \d+s").expect("static regex is valid"))
 }
 
-/// Widen the `within Ns` wait window on the step at `step_index`, leaving
+/// Widen the `within Ns` wait window on the step at `step_path`, leaving
 /// every other word of the step untouched. This is deliberately narrower
 /// than [`apply_patch`]: a timing-race fix should not be able to change
 /// *what* the step waits for, only *how long*.
 pub fn widen_timeout(
     flow_yaml: &str,
-    step_index: usize,
+    step_path: &[usize],
     new_timeout_secs: u64,
 ) -> Result<String, RepairError> {
     let capped = new_timeout_secs.min(MAX_WIDENED_TIMEOUT_SECONDS);
     let mut doc: serde_yaml::Value = serde_yaml::from_str(flow_yaml)?;
-    let steps = doc
-        .get_mut("steps")
-        .and_then(|v| v.as_sequence_mut())
-        .ok_or_else(|| {
-            RepairError::BadModelOutput("flow yaml has no `steps:` sequence".to_string())
-        })?;
-    if step_index >= steps.len() {
-        return Err(RepairError::StepNotFound(format!(
-            "index {step_index} out of range ({} steps)",
-            steps.len()
-        )));
-    }
     let rewrite = |s: &mut String| {
         if timeout_pattern().is_match(s) {
             *s = timeout_pattern()
@@ -398,7 +434,7 @@ pub fn widen_timeout(
             false
         }
     };
-    let widened = match &mut steps[step_index] {
+    let widened = match step_at(&mut doc, step_path)? {
         serde_yaml::Value::String(s) => rewrite(s),
         serde_yaml::Value::Mapping(map) => {
             let mut any = false;
@@ -531,7 +567,7 @@ mod tests {
     #[test]
     fn apply_patch_replaces_only_the_named_step() {
         let flow = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - Click \"Old\"\n  - Click \"Keep\"\n";
-        let patched = apply_patch(flow, 0, "Click \"New\"").expect("patch applies");
+        let patched = apply_patch(flow, &[0], "Click \"New\"").expect("patch applies");
         let doc: serde_yaml::Value = serde_yaml::from_str(&patched).expect("patched yaml parses");
         let steps = doc["steps"].as_sequence().expect("steps is a sequence");
         assert_eq!(steps[0].as_str(), Some("Click \"New\""));
@@ -548,12 +584,12 @@ steps:
   - Type Ada into the name field
   - assert: page shows Hello, Ada
 ";
-        let err = apply_patch(yaml, 1, "assert: page shows Hello Ada!").expect_err("protected");
+        let err = apply_patch(yaml, &[1], "assert: page shows Hello Ada!").expect_err("protected");
         assert!(matches!(err, RepairError::AssertionProtected(_)), "{err}");
         assert!(err.to_string().contains("Hello, Ada"), "{err}");
         // An action step is still repairable.
         let patched =
-            apply_patch(yaml, 0, "Type Ada into the \"Your name\" field").expect("patched");
+            apply_patch(yaml, &[0], "Type Ada into the \"Your name\" field").expect("patched");
         assert!(patched.contains("Your name"));
     }
 
@@ -564,7 +600,7 @@ steps:
         // sequence rather than the step itself. It must be unwrapped, not
         // nested into the flow's `steps:` list.
         let flow = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - Click \"Old\"\n";
-        let patched = apply_patch(flow, 0, "- Click \"New\"").expect("patch applies");
+        let patched = apply_patch(flow, &[0], "- Click \"New\"").expect("patch applies");
         let doc: serde_yaml::Value = serde_yaml::from_str(&patched).expect("patched yaml parses");
         let steps = doc["steps"].as_sequence().expect("steps is a sequence");
         assert_eq!(steps[0].as_str(), Some("Click \"New\""));
@@ -574,14 +610,132 @@ steps:
     fn apply_patch_out_of_range_errors() {
         let flow = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - Click \"Only\"\n";
         let err =
-            apply_patch(flow, 5, "Click \"New\"").expect_err("out of range index is rejected");
+            apply_patch(flow, &[5], "Click \"New\"").expect_err("out of range index is rejected");
         assert!(matches!(err, RepairError::StepNotFound(_)));
+    }
+
+    const NESTED: &str = "name: demo
+app: web
+url: https://example.com
+steps:
+  - Open the orders page
+  - when: page shows Cookie banner
+    steps:
+      - Click \"Accept\"
+  - repeat:
+      until: page shows No more orders
+      max: 5
+      steps:
+        - Click \"Delete\" on the first order
+        - Wait until page shows Deleted within 10s
+  - assert: page shows Orders
+";
+
+    /// A recording fails on a step inside a block under that step's own
+    /// intent; repair has to find it there, not only among the top-level steps.
+    #[test]
+    fn find_step_path_looks_inside_when_and_repeat_blocks() {
+        assert_eq!(
+            find_step_path(NESTED, "Open the orders page"),
+            Some(vec![0])
+        );
+        assert_eq!(find_step_path(NESTED, "Click \"Accept\""), Some(vec![1, 0]));
+        assert_eq!(
+            find_step_path(NESTED, "Wait until page shows Deleted within 10s"),
+            Some(vec![2, 1])
+        );
+        assert_eq!(find_step_path(NESTED, "page shows Orders"), Some(vec![3]));
+        assert_eq!(find_step_path(NESTED, "Click \"Missing\""), None);
+    }
+
+    #[test]
+    fn find_step_path_looks_inside_in_blocks() {
+        let flow = "name: demo
+apps:
+  shop:
+    app: web
+    url: https://example.com
+  erp:
+    app: web
+    url: https://erp.example.com
+steps:
+  - in: shop
+    steps:
+      - Click \"Buy\"
+  - in: erp
+    steps:
+      - Open the invoice list
+      - Click \"Post\"
+";
+        assert_eq!(find_step_path(flow, "Click \"Post\""), Some(vec![1, 1]));
+    }
+
+    /// `foreach:` expands into several steps when the flow loads, so indices
+    /// in the loaded flow run ahead of the file; the path is into the file.
+    #[test]
+    fn find_step_path_counts_a_foreach_as_the_one_entry_it_is_in_the_file() {
+        let flow = "name: demo
+app: web
+url: https://example.com
+steps:
+  - foreach:
+      values: [a, b, c]
+      steps:
+        - Type ${each} into the search field
+  - Click \"Done\"
+";
+        assert_eq!(find_step_path(flow, "Click \"Done\""), Some(vec![1]));
+    }
+
+    #[test]
+    fn apply_patch_replaces_a_step_inside_a_block() {
+        let patched = apply_patch(NESTED, &[1, 0], "Click \"Accept all\"").expect("patch applies");
+        let doc: serde_yaml::Value = serde_yaml::from_str(&patched).expect("patched yaml parses");
+        assert_eq!(
+            doc["steps"][1]["steps"][0].as_str(),
+            Some("Click \"Accept all\"")
+        );
+        assert_eq!(
+            doc["steps"][1]["when"].as_str(),
+            Some("page shows Cookie banner")
+        );
+        assert_eq!(doc["steps"][0].as_str(), Some("Open the orders page"));
+    }
+
+    #[test]
+    fn widen_timeout_reaches_a_step_inside_a_repeat() {
+        let patched = widen_timeout(NESTED, &[2, 1], 30).expect("widen applies");
+        let doc: serde_yaml::Value = serde_yaml::from_str(&patched).expect("patched yaml parses");
+        assert_eq!(
+            doc["steps"][2]["repeat"]["steps"][1].as_str(),
+            Some("Wait until page shows Deleted within 30s")
+        );
+    }
+
+    #[test]
+    fn apply_patch_still_protects_an_assertion_inside_a_block() {
+        let flow = "name: demo
+app: web
+url: https://example.com
+steps:
+  - when: page shows Summary
+    steps:
+      - assert: page shows Total 10
+";
+        let err = apply_patch(flow, &[0, 0], "assert: page shows Total 11").expect_err("protected");
+        assert!(matches!(err, RepairError::AssertionProtected(_)), "{err}");
+    }
+
+    #[test]
+    fn apply_patch_refuses_a_path_through_a_plain_step() {
+        let err = apply_patch(NESTED, &[0, 0], "Click \"New\"").expect_err("no block there");
+        assert!(matches!(err, RepairError::StepNotFound(_)), "{err}");
     }
 
     #[test]
     fn widen_timeout_replaces_only_the_wait_window() {
         let flow = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - Wait until page shows Home within 30s\n";
-        let patched = widen_timeout(flow, 0, 60).expect("widen applies");
+        let patched = widen_timeout(flow, &[0], 60).expect("widen applies");
         let doc: serde_yaml::Value = serde_yaml::from_str(&patched).expect("patched yaml parses");
         let steps = doc["steps"].as_sequence().expect("steps is a sequence");
         assert_eq!(
@@ -593,14 +747,14 @@ steps:
     #[test]
     fn widen_timeout_is_capped() {
         let flow = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - Wait until page shows Home within 30s\n";
-        let patched = widen_timeout(flow, 0, 99_999).expect("widen applies");
+        let patched = widen_timeout(flow, &[0], 99_999).expect("widen applies");
         assert!(patched.contains("within 120s"), "got: {patched}");
     }
 
     #[test]
     fn widen_timeout_gives_a_check_without_a_window_one() {
         let flow = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - assert: page shows Order placed\n";
-        let patched = widen_timeout(flow, 0, 30).expect("widen applies");
+        let patched = widen_timeout(flow, &[0], 30).expect("widen applies");
         let doc: serde_yaml::Value = serde_yaml::from_str(&patched).expect("patched yaml parses");
         assert_eq!(
             doc["steps"][0]["assert"].as_str(),
@@ -668,7 +822,7 @@ steps:
     #[test]
     fn widen_timeout_errors_when_step_has_no_wait_window() {
         let flow = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - Click \"Save\"\n";
-        let err = widen_timeout(flow, 0, 60).expect_err("no timeout to widen");
+        let err = widen_timeout(flow, &[0], 60).expect_err("no timeout to widen");
         assert!(matches!(err, RepairError::BadModelOutput(_)));
     }
 

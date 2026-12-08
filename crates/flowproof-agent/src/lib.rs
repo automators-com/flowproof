@@ -33,7 +33,7 @@ pub use recorder::{
     FailurePoint, LocatedRecordError, RecordError, RecordSummary,
 };
 pub use repair::{
-    apply_patch, diagnose, find_step_index, propose_patch, widen_timeout, FailureContext,
+    apply_patch, diagnose, find_step_path, propose_patch, widen_timeout, FailureContext,
     ProposedPatch, RepairAttempt, RepairError, RepairOptions, RepairOutcome, RepairReport,
 };
 pub use spec::{
