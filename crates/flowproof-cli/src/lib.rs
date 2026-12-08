@@ -1568,9 +1568,9 @@ impl RepairBudget {
 /// from proposing-and-approving"), and rerun. Bounded by
 /// `budget.max_attempts` model calls across every loop of one recording —
 /// `budget.used` carries the count between them, so a second loop resumes
-/// the numbering instead of starting a fresh budget; stops early if the same
-/// diagnosis category repeats against the same step with no progress, which
-/// this treats as an engine gap rather than something more patching can fix.
+/// the numbering instead of starting a fresh budget. The same failure coming
+/// back does not end it; it stops early when the model calls the failure an
+/// engine gap, or proposes a version of the flow this loop already ran.
 fn run_repair_loop(
     spec_path: &Path,
     values: &ValuesArgs,
@@ -1589,7 +1589,9 @@ fn run_repair_loop(
     let mut attempts = Vec::new();
     let mut err = first_err;
     let mut previous_rationales: Vec<String> = Vec::new();
-    let mut last_signature: Option<(String, String)> = None;
+    // Every version of the flow file this loop has run, parsed so a change
+    // that only reformats the file still counts as the same version.
+    let mut tried: Vec<serde_yaml::Value> = Vec::new();
 
     for attempt in (budget.used + 1)..=budget.max_attempts {
         let ctx = flowproof_agent::diagnose(&err.error);
@@ -1613,32 +1615,6 @@ fn run_repair_loop(
             );
         };
 
-        let signature = (ctx.category.to_string(), failing_intent.clone());
-        if last_signature.as_ref() == Some(&signature) {
-            attempts.push(flowproof_agent::RepairAttempt {
-                attempt,
-                category: ctx.category.to_string(),
-                failing_intent: Some(failing_intent.clone()),
-                error_detail: ctx.detail.clone(),
-                rationale: None,
-                applied: false,
-            });
-            return RepairLoopOutcome::GaveUp(
-                err,
-                flowproof_agent::RepairReport {
-                    attempts,
-                    outcome: flowproof_agent::RepairOutcome::EngineGap {
-                        reason: format!(
-                            "the same '{}' failure recurred on the same step without \
-                             progress; treating this as an engine gap rather than a flow bug",
-                            ctx.category
-                        ),
-                    },
-                },
-            );
-        }
-        last_signature = Some(signature);
-
         let raw = match std::fs::read_to_string(spec_path) {
             Ok(raw) => raw,
             Err(e) => {
@@ -1653,6 +1629,11 @@ fn run_repair_loop(
                 )
             }
         };
+        if let Ok(version) = serde_yaml::from_str::<serde_yaml::Value>(&raw) {
+            if !tried.contains(&version) {
+                tried.push(version);
+            }
+        }
         let (spec, _env_overlay) = match load_prepared_spec(spec_path, values) {
             Ok(result) => result,
             Err(e) => {
@@ -1784,6 +1765,34 @@ fn run_repair_loop(
                 );
             }
         };
+        // The same failure coming back is not a reason to stop: the model
+        // sees what it already tried and may find something else, and the
+        // budget bounds it. A change that puts the flow back to a version it
+        // already ran is: rerunning it can only fail the same way.
+        if serde_yaml::from_str::<serde_yaml::Value>(&patched_yaml)
+            .is_ok_and(|version| tried.contains(&version))
+        {
+            attempts.push(flowproof_agent::RepairAttempt {
+                attempt,
+                category: ctx.category.to_string(),
+                failing_intent: Some(failing_intent.clone()),
+                error_detail: ctx.detail.clone(),
+                rationale: Some(patch.rationale.clone()),
+                applied: false,
+            });
+            return RepairLoopOutcome::GaveUp(
+                err,
+                flowproof_agent::RepairReport {
+                    attempts,
+                    outcome: flowproof_agent::RepairOutcome::EngineGap {
+                        reason: "the model proposed a change it had already tried, so another \
+                                 run could only fail the same way; treating this as an engine \
+                                 gap rather than a flow bug"
+                            .to_string(),
+                    },
+                },
+            );
+        }
         if let Err(e) = std::fs::write(spec_path, &patched_yaml) {
             attempts.push(flowproof_agent::RepairAttempt {
                 attempt,
