@@ -39,7 +39,8 @@ steps:
 When an authoring model is configured, `record` can repair a failing spec step.
 It asks the model for a minimal edit, changes only the `.flow.yaml` being
 recorded, and reruns the flow. Repair stops after three attempts, or earlier
-when the same failure recurs without progress. Each attempt and edit is written
+when the model judges the failure can't be fixed in the flow or proposes a
+change it already tried. Each attempt and edit is written
 to `<flow>.repair.json` beside the trace.
 
 Repair never changes what a check expects. For a failing `assert:` it can only
