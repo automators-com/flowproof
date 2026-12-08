@@ -1653,7 +1653,9 @@ fn run_repair_loop(
                 )
             }
         };
-        let (spec, _env_overlay) = match load_prepared_spec(spec_path, values) {
+        // Loaded only to stop before asking the model when the file no
+        // longer parses; the failing step is found in `raw` below.
+        let (_spec, _env_overlay) = match load_prepared_spec(spec_path, values) {
             Ok(result) => result,
             Err(e) => {
                 return RepairLoopOutcome::GaveUp(
@@ -1728,7 +1730,7 @@ fn run_repair_loop(
             );
         }
 
-        let Some(step_index) = flowproof_agent::find_step_index(&spec, &failing_intent) else {
+        let Some(step_path) = flowproof_agent::find_step_path(&raw, &failing_intent) else {
             attempts.push(flowproof_agent::RepairAttempt {
                 attempt,
                 category: ctx.category.to_string(),
@@ -1755,8 +1757,8 @@ fn run_repair_loop(
         // is how a load-timing race — the target was right, the page just
         // hadn't settled — gets fixed without risking a wrong-target rewrite.
         let apply_result = match (&patch.step_yaml, patch.widen_timeout_seconds) {
-            (_, Some(seconds)) => flowproof_agent::widen_timeout(&raw, step_index, seconds),
-            (Some(step_yaml), None) => flowproof_agent::apply_patch(&raw, step_index, step_yaml),
+            (_, Some(seconds)) => flowproof_agent::widen_timeout(&raw, &step_path, seconds),
+            (Some(step_yaml), None) => flowproof_agent::apply_patch(&raw, &step_path, step_yaml),
             (None, None) => Err(flowproof_agent::RepairError::BadModelOutput(
                 "model proposed neither a patch, a timeout widen, nor an engine-gap reason"
                     .to_string(),
