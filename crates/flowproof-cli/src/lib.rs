@@ -1637,7 +1637,7 @@ fn run_repair_loop(
                 },
             );
         }
-        last_signature = Some(signature);
+        let previous_signature = last_signature.replace(signature);
 
         let raw = match std::fs::read_to_string(spec_path) {
             Ok(raw) => raw,
@@ -1766,6 +1766,29 @@ fn run_repair_loop(
         };
         let patched_yaml = match apply_result {
             Ok(yaml) => yaml,
+            // An edit the engine refuses (one that changes what a check
+            // expects, or that it cannot apply) changed nothing and proved
+            // nothing about the flow. Tell the model why and ask again,
+            // within the same budget, instead of ending repair on it. The
+            // failure was not rerun, so it is not yet a repeat either.
+            Err(
+                e @ (flowproof_agent::RepairError::AssertionProtected(_)
+                | flowproof_agent::RepairError::BadModelOutput(_)
+                | flowproof_agent::RepairError::Yaml(_)),
+            ) => {
+                attempts.push(flowproof_agent::RepairAttempt {
+                    attempt,
+                    category: ctx.category.to_string(),
+                    failing_intent: Some(failing_intent.clone()),
+                    error_detail: ctx.detail.clone(),
+                    rationale: Some(patch.rationale.clone()),
+                    applied: false,
+                });
+                previous_rationales
+                    .push(format!("{} (refused, not applied: {e})", patch.rationale));
+                last_signature = previous_signature;
+                continue;
+            }
             Err(e) => {
                 attempts.push(flowproof_agent::RepairAttempt {
                     attempt,

@@ -42,6 +42,11 @@ recorded, and reruns the flow. Repair stops after three attempts, or earlier
 when the same failure recurs without progress. Each attempt and edit is written
 to `<flow>.repair.json` beside the trace.
 
+Repair never changes what a check expects. For a failing `assert:` it can only
+let the check wait longer, by setting or raising its `within Ns`. An edit that
+would change the expectation is refused, and the model is asked again within
+the same attempt limit.
+
 Set a different limit, from 1 to 10, with `--repair-attempts`:
 
 ```bash
