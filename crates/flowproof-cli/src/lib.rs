@@ -438,10 +438,11 @@ enum Command {
         /// edits anything other than the failing `steps:` entry.
         #[arg(long)]
         no_repair: bool,
-        /// The most times the repair loop may ask the model for a fix, 1–10
-        /// (default 3). One budget for the whole recording: the fresh retry
-        /// after an engine-gap verdict spends what is left, not a new set.
-        /// The loop still stops sooner when a fix cannot help.
+        /// How many times the repair loop runs the flow again after a
+        /// failure, 1–10 (default 3), asking the model for a fix before
+        /// each. When its answer changes nothing the flow runs again
+        /// unchanged; repair stops sooner only when a run passes or fails on
+        /// something no run can change, such as a missing variable.
         #[arg(long, value_parser = clap::value_parser!(u8).range(1..=10), conflicts_with = "no_repair")]
         repair_attempts: Option<u8>,
         /// `app: agent` only: drive a live, interactive terminal
@@ -1259,134 +1260,9 @@ fn cmd_record(spec_path: &Path, options: RecordOptions) -> Result<u8, String> {
                         return record_failure_result(&err, json);
                     }
                     RepairLoopOutcome::GaveUp(err, report) => {
-                        // An engine_gap verdict is a judgment call on
-                        // whatever the live app happened to show that
-                        // instant — not a proven, reproducible fact. Give
-                        // the whole flow one independent, fresh attempt
-                        // before treating that verdict as final; a
-                        // budget-exhausted verdict already tried several
-                        // real fixes, so it does not get a freebie retry.
-                        let is_engine_gap = matches!(
-                            report.outcome,
-                            flowproof_agent::RepairOutcome::EngineGap { .. }
-                        );
-                        if !is_engine_gap {
-                            write_repair_report(&out, &report)?;
-                            keep_checkpoint(&out, &spec, &err);
-                            return emit_repair_failure(&err, &report, &report, json);
-                        }
-                        recording_progress("Retrying recording from a fresh start");
-                        if !json {
-                            eprintln!(
-                                "Repair called this an engine gap; giving the flow one fresh, \
-                                 independent attempt before reporting a final failure..."
-                            );
-                        }
-                        match fresh_record_attempt(spec_path, &values, &out, author, recording) {
-                            Ok(summary) => {
-                                let combined = RepairReportWithFreshRetry {
-                                    first_attempt: &report,
-                                    fresh_retry: FreshRetryOutcome::Passed,
-                                };
-                                write_json_report(&out, &combined)?;
-                                if !json {
-                                    println!(
-                                        "Fresh retry passed without needing repair — the first \
-                                         failure was a one-off, not a real problem."
-                                    );
-                                }
-                                summary
-                            }
-                            Err(FreshRetryError::Setup(setup_err)) => {
-                                let combined = RepairReportWithFreshRetry {
-                                    first_attempt: &report,
-                                    fresh_retry: FreshRetryOutcome::FailedAgain {
-                                        report: flowproof_agent::RepairReport {
-                                            attempts: Vec::new(),
-                                            outcome:
-                                                flowproof_agent::RepairOutcome::NotApplicable {
-                                                    reason: setup_err.clone(),
-                                                },
-                                        },
-                                    },
-                                };
-                                write_json_report(&out, &combined)?;
-                                return setup_failure_result(setup_err, json);
-                            }
-                            Err(FreshRetryError::Record(retry_err)) => {
-                                // Whatever the first loop left: with none
-                                // left, this reports the retry's failure
-                                // without asking the model again.
-                                match run_repair_loop(
-                                    spec_path,
-                                    &values,
-                                    &out,
-                                    author,
-                                    recording,
-                                    retry_err,
-                                    &mut budget,
-                                ) {
-                                    RepairLoopOutcome::Passed {
-                                        summary,
-                                        report: retry_report,
-                                    } => {
-                                        let combined = RepairReportWithFreshRetry {
-                                            first_attempt: &report,
-                                            fresh_retry: FreshRetryOutcome::Repaired {
-                                                report: retry_report.clone(),
-                                            },
-                                        };
-                                        write_json_report(&out, &combined)?;
-                                        if !json {
-                                            print_repair_report(&retry_report);
-                                        }
-                                        summary
-                                    }
-                                    RepairLoopOutcome::NotRepaired(final_err) => {
-                                        let combined = RepairReportWithFreshRetry {
-                                            first_attempt: &report,
-                                            fresh_retry: FreshRetryOutcome::FailedAgain {
-                                                report: flowproof_agent::RepairReport {
-                                                    attempts: Vec::new(),
-                                                    outcome:
-                                                        flowproof_agent::RepairOutcome::NotApplicable {
-                                                            reason: final_err.error.to_string(),
-                                                        },
-                                                },
-                                            },
-                                        };
-                                        write_json_report(&out, &combined)?;
-                                        keep_checkpoint(&out, &spec, &final_err);
-                                        return emit_repair_failure(
-                                            &final_err, &combined, &report, json,
-                                        );
-                                    }
-                                    RepairLoopOutcome::GaveUp(final_err, final_report) => {
-                                        let combined = RepairReportWithFreshRetry {
-                                            first_attempt: &report,
-                                            fresh_retry: FreshRetryOutcome::FailedAgain {
-                                                report: final_report.clone(),
-                                            },
-                                        };
-                                        write_json_report(&out, &combined)?;
-                                        if !json {
-                                            eprintln!(
-                                                "Fresh retry did not recover either — two \
-                                                 independent failures agree, this looks like a \
-                                                 real problem, not a flake."
-                                            );
-                                        }
-                                        keep_checkpoint(&out, &spec, &final_err);
-                                        return emit_repair_failure(
-                                            &final_err,
-                                            &combined,
-                                            &final_report,
-                                            json,
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                        write_repair_report(&out, &report)?;
+                        keep_checkpoint(&out, &spec, &err);
+                        return emit_repair_failure(&err, &report, json);
                     }
                 }
             } else {
@@ -1473,49 +1349,16 @@ fn setup_failure_result(message: String, json: bool) -> Result<u8, String> {
     Err(message)
 }
 
-/// Either half of what [`fresh_record_attempt`] can fail with: a setup
-/// problem (can't even load the spec or open a driver — not something a
-/// second repair loop pass could address) or a genuine [`RecordError`] from
-/// actually running the flow, which the caller can feed back into
-/// [`run_repair_loop`] as it would any other failure.
-enum FreshRetryError {
-    Setup(String),
-    Record(flowproof_agent::LocatedRecordError),
-}
-
-/// One completely fresh `record` attempt: reload the spec, rebuild the
-/// driver from scratch (new browser session, new login), and run once. Used
-/// to give an `engine_gap` verdict a second, independent roll of the dice —
-/// see [`cmd_record`]'s handling of [`RepairLoopOutcome::GaveUp`] for why
-/// that verdict is treated as provisional rather than final.
-fn fresh_record_attempt(
-    spec_path: &Path,
-    values: &ValuesArgs,
-    out: &Path,
-    author: AuthorArg,
-    recording: flowproof_driver::RecordingOptions,
-) -> Result<flowproof_agent::RecordSummary, FreshRetryError> {
-    let (spec, _env_overlay) =
-        load_prepared_spec(spec_path, values).map_err(FreshRetryError::Setup)?;
-    let mut driver = record_driver(&spec).map_err(FreshRetryError::Setup)?;
-    flowproof_agent::record_located(&spec, &mut driver, out, author.into(), None, recording)
-        .map_err(FreshRetryError::Record)
-}
-
-/// Report a final repair failure, in whichever shape the caller has:
-/// `repair_payload` is whatever gets embedded in the `--json` output's
-/// `repair` field (a plain [`flowproof_agent::RepairReport`] or, after a
-/// fresh retry, a [`RepairReportWithFreshRetry`]); `human_report` is the
-/// most relevant single report for the human-readable printout.
+/// Report a final repair failure: the `--json` output carries the loop's
+/// report as its `repair` field; without `--json` it is printed.
 fn emit_repair_failure(
     err: &flowproof_agent::LocatedRecordError,
-    repair_payload: &impl serde::Serialize,
-    human_report: &flowproof_agent::RepairReport,
+    report: &flowproof_agent::RepairReport,
     json: bool,
 ) -> Result<u8, String> {
     if json {
         let mut payload = record_failure_json(err);
-        payload["repair"] = serde_json::to_value(repair_payload).map_err(|e| e.to_string())?;
+        payload["repair"] = serde_json::to_value(report).map_err(|e| e.to_string())?;
         println!(
             "{}",
             serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
@@ -1523,7 +1366,7 @@ fn emit_repair_failure(
         eprintln!("error: {}", err.error);
         return Ok(EXIT_ERROR);
     }
-    print_repair_report(human_report);
+    print_repair_report(report);
     Err(err.error.to_string())
 }
 
@@ -1562,15 +1405,81 @@ impl RepairBudget {
     }
 }
 
-/// Plan 007's autonomous repair loop: on a `record` failure, diagnose it,
-/// ask the configured authoring model for a minimal `.flow.yaml` edit,
-/// apply it directly (no approval prompt — see the plan's "what's different
-/// from proposing-and-approving"), and rerun. Bounded by
-/// `budget.max_attempts` model calls across every loop of one recording —
-/// `budget.used` carries the count between them, so a second loop resumes
-/// the numbering instead of starting a fresh budget. The same failure coming
-/// back does not end it; it stops early when the model calls the failure an
-/// engine gap, or proposes a version of the flow this loop already ran.
+/// A repair line in the desktop's live log, beside the `[PROGRESS]` stage
+/// lines and on the same opt-in: `[REPAIR]` for what the model answered,
+/// `[RETRY]` for each run that follows. One line each, whatever the model
+/// wrote.
+fn repair_line(tag: &str, message: &str) {
+    if std::env::var("FLOWPROOF_PROGRESS").as_deref() == Ok("1") {
+        let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
+        eprintln!("[{tag}] {message}");
+    }
+}
+
+/// What the loop runs after a failure, from the model's answer.
+#[derive(Debug, PartialEq)]
+enum NextRun {
+    /// The model's change applies: run the changed flow, replaying the steps
+    /// that already passed.
+    Changed { yaml: String, rationale: String },
+    /// Nothing changed: run the flow again as it is, from the start. `note`
+    /// says why, in the words the log and the report show.
+    Again { note: String },
+}
+
+/// Decide the next run from the model's answer to a failure at
+/// `failing_intent`. It never ends repair: the model saying a failure cannot
+/// be fixed is a judgment on one look at the app, not proof, so the flow is
+/// run again and the model asked again until the attempts run out. `tried`
+/// holds every version of the flow file this loop has run; a change back to
+/// one of them is not run as a change.
+fn next_run(
+    raw: &str,
+    failing_intent: &str,
+    answer: Result<flowproof_agent::ProposedPatch, String>,
+    tried: &[serde_yaml::Value],
+) -> NextRun {
+    let again = |note: String| NextRun::Again { note };
+    let patch = match answer {
+        Ok(patch) => patch,
+        Err(e) => return again(format!("AI could not be asked for a fix: {e}")),
+    };
+    if let Some(reason) = &patch.engine_gap {
+        return again(format!("AI says this can't be fixed in the flow: {reason}"));
+    }
+    let Some(path) = flowproof_agent::find_step_path(raw, failing_intent) else {
+        return again(format!(
+            "AI's change has no step to go to: no step in the flow matches '{failing_intent}'"
+        ));
+    };
+    let applied = match (&patch.step_yaml, patch.widen_timeout_seconds) {
+        (_, Some(seconds)) => flowproof_agent::widen_timeout(raw, &path, seconds),
+        (Some(step_yaml), None) => flowproof_agent::apply_patch(raw, &path, step_yaml),
+        (None, None) => return again("AI proposed no change".to_string()),
+    };
+    let yaml = match applied {
+        Ok(yaml) => yaml,
+        Err(e) => return again(format!("AI's change was refused: {e}")),
+    };
+    if serde_yaml::from_str::<serde_yaml::Value>(&yaml).is_ok_and(|v| tried.contains(&v)) {
+        return again("AI proposed a change it had already tried".to_string());
+    }
+    NextRun::Changed {
+        yaml,
+        rationale: patch.rationale,
+    }
+}
+
+/// Plan 007's autonomous repair loop: on a `record` failure, ask the
+/// configured authoring model for a minimal `.flow.yaml` edit, apply it
+/// directly (no approval prompt — see the plan's "what's different from
+/// proposing-and-approving"), and run again. Every attempt is one run, until
+/// one passes or `budget.max_attempts` is spent: when the model's answer
+/// changes nothing (it calls the failure unfixable, repeats a change, or
+/// proposes one the engine refuses) the flow is run again unchanged from the
+/// start, and the model hears that on the next attempt. Only a problem no run
+/// can change ends it sooner: a setup error, or a flow file that cannot be
+/// read, written or loaded.
 fn run_repair_loop(
     spec_path: &Path,
     values: &ValuesArgs,
@@ -1592,41 +1501,23 @@ fn run_repair_loop(
     // Every version of the flow file this loop has run, parsed so a change
     // that only reformats the file still counts as the same version.
     let mut tried: Vec<serde_yaml::Value> = Vec::new();
+    let max = budget.max_attempts;
+    let stop = |err, attempts, outcome| {
+        RepairLoopOutcome::GaveUp(err, flowproof_agent::RepairReport { attempts, outcome })
+    };
 
-    for attempt in (budget.used + 1)..=budget.max_attempts {
+    for attempt in (budget.used + 1)..=max {
+        budget.used = attempt;
         let ctx = flowproof_agent::diagnose(&err.error);
-        let Some(failing_intent) = ctx.failing_intent.clone() else {
-            attempts.push(flowproof_agent::RepairAttempt {
-                attempt,
-                category: ctx.category.to_string(),
-                failing_intent: None,
-                error_detail: ctx.detail.clone(),
-                rationale: None,
-                applied: false,
-            });
-            return RepairLoopOutcome::GaveUp(
-                err,
-                flowproof_agent::RepairReport {
-                    attempts,
-                    outcome: flowproof_agent::RepairOutcome::EngineGap {
-                        reason: ctx.detail.clone(),
-                    },
-                },
-            );
-        };
-
         let raw = match std::fs::read_to_string(spec_path) {
             Ok(raw) => raw,
             Err(e) => {
-                return RepairLoopOutcome::GaveUp(
+                let last_error = format!("cannot read {}: {e}", spec_path.display());
+                return stop(
                     err,
-                    flowproof_agent::RepairReport {
-                        attempts,
-                        outcome: flowproof_agent::RepairOutcome::BudgetExhausted {
-                            last_error: format!("cannot read {}: {e}", spec_path.display()),
-                        },
-                    },
-                )
+                    attempts,
+                    flowproof_agent::RepairOutcome::BudgetExhausted { last_error },
+                );
             }
         };
         if let Ok(version) = serde_yaml::from_str::<serde_yaml::Value>(&raw) {
@@ -1634,254 +1525,126 @@ fn run_repair_loop(
                 tried.push(version);
             }
         }
-        // Loaded only to stop before asking the model when the file no
-        // longer parses; the failing step is found in `raw` below.
-        let (_spec, _env_overlay) = match load_prepared_spec(spec_path, values) {
-            Ok(result) => result,
-            Err(e) => {
-                return RepairLoopOutcome::GaveUp(
-                    err,
-                    flowproof_agent::RepairReport {
-                        attempts,
-                        outcome: flowproof_agent::RepairOutcome::BudgetExhausted { last_error: e },
-                    },
-                )
-            }
-        };
-        // What the model is told already ran. Without it, a failed assert
-        // or a missing element read as a flow that never got going, and the
-        // model declined to patch the step on that basis.
-        let completed_steps = match &err.error {
-            flowproof_agent::RecordError::NeedsClarification(c) => c.completed_steps.clone(),
-            _ => passed_intents(&err.completed),
-        };
 
-        recording_progress(&format!(
-            "Waiting for repair model · attempt {attempt} of {}",
-            budget.max_attempts
-        ));
-        budget.used = attempt;
-        let patch = match flowproof_agent::propose_patch(
-            &mut client,
-            &raw,
-            &ctx,
-            &completed_steps,
-            attempt,
-            &previous_rationales,
-        ) {
-            Ok(patch) => patch,
-            Err(e) => {
-                attempts.push(flowproof_agent::RepairAttempt {
-                    attempt,
-                    category: ctx.category.to_string(),
-                    failing_intent: Some(failing_intent.clone()),
-                    error_detail: ctx.detail.clone(),
-                    rationale: None,
-                    applied: false,
-                });
-                return RepairLoopOutcome::GaveUp(
-                    err,
-                    flowproof_agent::RepairReport {
-                        attempts,
-                        outcome: flowproof_agent::RepairOutcome::BudgetExhausted {
-                            last_error: e.to_string(),
-                        },
-                    },
-                );
-            }
-        };
-
-        if let Some(reason) = &patch.engine_gap {
-            attempts.push(flowproof_agent::RepairAttempt {
-                attempt,
-                category: ctx.category.to_string(),
-                failing_intent: Some(failing_intent.clone()),
-                error_detail: ctx.detail.clone(),
-                rationale: Some(patch.rationale.clone()),
-                applied: false,
-            });
-            return RepairLoopOutcome::GaveUp(
-                err,
-                flowproof_agent::RepairReport {
-                    attempts,
-                    outcome: flowproof_agent::RepairOutcome::EngineGap {
-                        reason: reason.clone(),
-                    },
-                },
-            );
-        }
-
-        let Some(step_path) = flowproof_agent::find_step_path(&raw, &failing_intent) else {
-            attempts.push(flowproof_agent::RepairAttempt {
-                attempt,
-                category: ctx.category.to_string(),
-                failing_intent: Some(failing_intent.clone()),
-                error_detail: ctx.detail.clone(),
-                rationale: Some(patch.rationale.clone()),
-                applied: false,
-            });
-            return RepairLoopOutcome::GaveUp(
-                err,
-                flowproof_agent::RepairReport {
-                    attempts,
-                    outcome: flowproof_agent::RepairOutcome::BudgetExhausted {
-                        last_error: format!(
-                            "no step in the flow matches the failing intent '{failing_intent}'"
-                        ),
-                    },
-                },
-            );
-        };
-
-        // Prefer widen_timeout_seconds when the model set it: it's the
-        // narrower edit (only the wait window, not the step's wording), and
-        // is how a load-timing race — the target was right, the page just
-        // hadn't settled — gets fixed without risking a wrong-target rewrite.
-        let apply_result = match (&patch.step_yaml, patch.widen_timeout_seconds) {
-            (_, Some(seconds)) => flowproof_agent::widen_timeout(&raw, &step_path, seconds),
-            (Some(step_yaml), None) => flowproof_agent::apply_patch(&raw, &step_path, step_yaml),
-            (None, None) => Err(flowproof_agent::RepairError::BadModelOutput(
-                "model proposed neither a patch, a timeout widen, nor an engine-gap reason"
+        let next = match &ctx.failing_intent {
+            None => NextRun::Again {
+                note: "This failure isn't tied to one step, so there is nothing for AI to change"
                     .to_string(),
-            )),
-        };
-        let patched_yaml = match apply_result {
-            Ok(yaml) => yaml,
-            // An edit the engine refuses (one that changes what a check
-            // expects, or that it cannot apply) changed nothing and proved
-            // nothing about the flow. Tell the model why and ask again,
-            // within the same budget, instead of ending repair on it. The
-            // failure was not rerun, so it is not yet a repeat either.
-            Err(
-                e @ (flowproof_agent::RepairError::AssertionProtected(_)
-                | flowproof_agent::RepairError::BadModelOutput(_)
-                | flowproof_agent::RepairError::Yaml(_)),
-            ) => {
-                attempts.push(flowproof_agent::RepairAttempt {
+            },
+            Some(failing_intent) => {
+                // What the model is told already ran. Without it, a failed
+                // assert or a missing element read as a flow that never got
+                // going, and the model declined to patch the step on that basis.
+                let completed_steps = match &err.error {
+                    flowproof_agent::RecordError::NeedsClarification(c) => {
+                        c.completed_steps.clone()
+                    }
+                    _ => passed_intents(&err.completed),
+                };
+                repair_line(
+                    "REPAIR",
+                    &format!("Asking AI for a fix · attempt {attempt} of {max}"),
+                );
+                let answer = flowproof_agent::propose_patch(
+                    &mut client,
+                    &raw,
+                    &ctx,
+                    &completed_steps,
                     attempt,
-                    category: ctx.category.to_string(),
-                    failing_intent: Some(failing_intent.clone()),
-                    error_detail: ctx.detail.clone(),
-                    rationale: Some(patch.rationale.clone()),
-                    applied: false,
-                });
-                previous_rationales
-                    .push(format!("{} (refused, not applied: {e})", patch.rationale));
-                continue;
+                    &previous_rationales,
+                )
+                .map_err(|e| e.to_string());
+                next_run(&raw, failing_intent, answer, &tried)
             }
-            Err(e) => {
+        };
+
+        // The steps before the failure already worked: a changed flow replays
+        // them from the failed attempt instead of asking the model to author
+        // them again. Each is still checked against the live app, and one
+        // whose target has gone is authored fresh, exactly as `record
+        // --reuse` does. An unchanged flow starts over, in a new session, so
+        // a failure that only happens sometimes gets a clean second look.
+        let passed = match &next {
+            NextRun::Changed { yaml, rationale } => {
+                if let Err(e) = std::fs::write(spec_path, yaml) {
+                    let last_error = format!("cannot write {}: {e}", spec_path.display());
+                    return stop(
+                        err,
+                        attempts,
+                        flowproof_agent::RepairOutcome::BudgetExhausted { last_error },
+                    );
+                }
+                previous_rationales.push(rationale.clone());
                 attempts.push(flowproof_agent::RepairAttempt {
                     attempt,
                     category: ctx.category.to_string(),
-                    failing_intent: Some(failing_intent.clone()),
+                    failing_intent: ctx.failing_intent.clone(),
                     error_detail: ctx.detail.clone(),
-                    rationale: Some(patch.rationale.clone()),
-                    applied: false,
+                    rationale: Some(rationale.clone()),
+                    applied: true,
                 });
-                return RepairLoopOutcome::GaveUp(
-                    err,
-                    flowproof_agent::RepairReport {
-                        attempts,
-                        outcome: flowproof_agent::RepairOutcome::BudgetExhausted {
-                            last_error: e.to_string(),
-                        },
+                repair_line(
+                    "REPAIR",
+                    &format!(
+                        "AI changed \"{}\": {rationale}",
+                        ctx.failing_intent.as_deref().unwrap_or_default()
+                    ),
+                );
+                let passed = (!err.completed.is_empty()).then(|| err.completed.clone());
+                repair_line(
+                    "RETRY",
+                    &match &passed {
+                        Some(steps) => format!(
+                            "{attempt} of {max} · running the changed flow, replaying {} recorded step{} first",
+                            steps.len(),
+                            if steps.len() == 1 { "" } else { "s" }
+                        ),
+                        None => format!("{attempt} of {max} · running the changed flow"),
                     },
                 );
+                passed
+            }
+            NextRun::Again { note } => {
+                previous_rationales.push(format!(
+                    "{note} (nothing was changed; the flow was run again as it was)"
+                ));
+                attempts.push(flowproof_agent::RepairAttempt {
+                    attempt,
+                    category: ctx.category.to_string(),
+                    failing_intent: ctx.failing_intent.clone(),
+                    error_detail: ctx.detail.clone(),
+                    rationale: Some(note.clone()),
+                    applied: false,
+                });
+                repair_line(
+                    "REPAIR",
+                    &format!("{note}. Running the flow again anyway; it may fail the same way."),
+                );
+                repair_line(
+                    "RETRY",
+                    &format!("{attempt} of {max} · running the flow again from the start"),
+                );
+                None
             }
         };
-        // The same failure coming back is not a reason to stop: the model
-        // sees what it already tried and may find something else, and the
-        // budget bounds it. A change that puts the flow back to a version it
-        // already ran is: rerunning it can only fail the same way.
-        if serde_yaml::from_str::<serde_yaml::Value>(&patched_yaml)
-            .is_ok_and(|version| tried.contains(&version))
-        {
-            attempts.push(flowproof_agent::RepairAttempt {
-                attempt,
-                category: ctx.category.to_string(),
-                failing_intent: Some(failing_intent.clone()),
-                error_detail: ctx.detail.clone(),
-                rationale: Some(patch.rationale.clone()),
-                applied: false,
-            });
-            return RepairLoopOutcome::GaveUp(
-                err,
-                flowproof_agent::RepairReport {
-                    attempts,
-                    outcome: flowproof_agent::RepairOutcome::EngineGap {
-                        reason: "the model proposed a change it had already tried, so another \
-                                 run could only fail the same way; treating this as an engine \
-                                 gap rather than a flow bug"
-                            .to_string(),
-                    },
-                },
-            );
-        }
-        if let Err(e) = std::fs::write(spec_path, &patched_yaml) {
-            attempts.push(flowproof_agent::RepairAttempt {
-                attempt,
-                category: ctx.category.to_string(),
-                failing_intent: Some(failing_intent.clone()),
-                error_detail: ctx.detail.clone(),
-                rationale: Some(patch.rationale.clone()),
-                applied: false,
-            });
-            return RepairLoopOutcome::GaveUp(
-                err,
-                flowproof_agent::RepairReport {
-                    attempts,
-                    outcome: flowproof_agent::RepairOutcome::BudgetExhausted {
-                        last_error: format!("cannot write {}: {e}", spec_path.display()),
-                    },
-                },
-            );
-        }
-        previous_rationales.push(patch.rationale.clone());
-        attempts.push(flowproof_agent::RepairAttempt {
-            attempt,
-            category: ctx.category.to_string(),
-            failing_intent: Some(failing_intent.clone()),
-            error_detail: ctx.detail.clone(),
-            rationale: Some(patch.rationale.clone()),
-            applied: true,
-        });
 
-        // The steps before the failure already worked: replay them from the
-        // failed attempt instead of asking the model to author them again.
-        // Each is still checked against the live app, and one whose target
-        // has gone is authored fresh, exactly as `record --reuse` does.
-        // Cloned, not taken: a rerun that never starts leaves `err` as the
-        // final failure, and its passed steps are still the checkpoint.
-        let passed = (!err.completed.is_empty()).then(|| err.completed.clone());
-        recording_progress(&match &passed {
-            Some(steps) => format!(
-                "Retrying repaired flow · replaying {} recorded step{} first",
-                steps.len(),
-                if steps.len() == 1 { "" } else { "s" }
-            ),
-            None => "Retrying repaired flow".to_string(),
-        });
         let (rerun_spec, _rerun_env_overlay) = match load_prepared_spec(spec_path, values) {
             Ok(result) => result,
-            Err(e) => {
-                return RepairLoopOutcome::GaveUp(
+            Err(last_error) => {
+                return stop(
                     err,
-                    flowproof_agent::RepairReport {
-                        attempts,
-                        outcome: flowproof_agent::RepairOutcome::BudgetExhausted { last_error: e },
-                    },
+                    attempts,
+                    flowproof_agent::RepairOutcome::BudgetExhausted { last_error },
                 )
             }
         };
         let mut driver = match record_driver(&rerun_spec) {
             Ok(driver) => driver,
-            Err(e) => {
-                return RepairLoopOutcome::GaveUp(
+            Err(last_error) => {
+                return stop(
                     err,
-                    flowproof_agent::RepairReport {
-                        attempts,
-                        outcome: flowproof_agent::RepairOutcome::BudgetExhausted { last_error: e },
-                    },
+                    attempts,
+                    flowproof_agent::RepairOutcome::BudgetExhausted { last_error },
                 )
             }
         };
@@ -1902,17 +1665,25 @@ fn run_repair_loop(
                     },
                 }
             }
+            // A run can stop on something no further run changes - a
+            // variable with no value, a key the provider refuses.
+            Err(new_err) if new_err.error.is_setup_error() => {
+                let reason = new_err.error.to_string();
+                return stop(
+                    new_err,
+                    attempts,
+                    flowproof_agent::RepairOutcome::NotApplicable { reason },
+                );
+            }
             Err(new_err) => err = new_err,
         }
     }
 
     let last_error = err.error.to_string();
-    RepairLoopOutcome::GaveUp(
+    stop(
         err,
-        flowproof_agent::RepairReport {
-            attempts,
-            outcome: flowproof_agent::RepairOutcome::BudgetExhausted { last_error },
-        },
+        attempts,
+        flowproof_agent::RepairOutcome::BudgetExhausted { last_error },
     )
 }
 
@@ -2030,36 +1801,6 @@ fn write_json_report(out: &Path, report: &impl serde::Serialize) -> Result<(), S
     let path = repair_report_path(out);
     let json = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
     std::fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
-}
-
-/// What happened when an `engine_gap` verdict got one fresh, independent
-/// attempt before being treated as final — see [`cmd_record`]'s handling of
-/// [`RepairLoopOutcome::GaveUp`] for why that verdict is provisional rather
-/// than immediate.
-#[derive(Debug, serde::Serialize)]
-#[serde(tag = "retry_outcome", rename_all = "kebab-case")]
-enum FreshRetryOutcome {
-    /// The fresh attempt just worked — no repair needed at all the second
-    /// time, meaning the first failure really was a one-off flake.
-    Passed,
-    /// The fresh attempt failed too, but this time the repair loop found a
-    /// real fix.
-    Repaired {
-        report: flowproof_agent::RepairReport,
-    },
-    /// The fresh attempt failed again and repair gave up again — two
-    /// independent failures agreeing is real evidence, not a flake.
-    FailedAgain {
-        report: flowproof_agent::RepairReport,
-    },
-}
-
-/// The full record of an `engine_gap` verdict plus what its fresh retry did.
-#[derive(Debug, serde::Serialize)]
-struct RepairReportWithFreshRetry<'a> {
-    #[serde(flatten)]
-    first_attempt: &'a flowproof_agent::RepairReport,
-    fresh_retry: FreshRetryOutcome,
 }
 
 fn print_repair_report(report: &flowproof_agent::RepairReport) {
@@ -5424,6 +5165,90 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FLOW: &str =
+        "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - Click \"Export to PDF\"\n";
+
+    fn patch(step_yaml: Option<&str>, engine_gap: Option<&str>) -> flowproof_agent::ProposedPatch {
+        flowproof_agent::ProposedPatch {
+            step_yaml: step_yaml.map(String::from),
+            rationale: "the button is labelled Export".into(),
+            engine_gap: engine_gap.map(String::from),
+            widen_timeout_seconds: None,
+        }
+    }
+
+    /// The model saying a failure cannot be fixed does not end repair: the
+    /// flow runs again, and the note says why nothing changed.
+    #[test]
+    fn a_model_that_calls_the_failure_unfixable_still_gets_a_run() {
+        let next = next_run(
+            FLOW,
+            "Click \"Export to PDF\"",
+            Ok(patch(None, Some("no such button"))),
+            &[],
+        );
+        assert_eq!(
+            next,
+            NextRun::Again {
+                note: "AI says this can't be fixed in the flow: no such button".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_change_that_applies_is_run_as_a_change() {
+        let next = next_run(
+            FLOW,
+            "Click \"Export to PDF\"",
+            Ok(patch(Some("Click \"Export\""), None)),
+            &[],
+        );
+        let NextRun::Changed { yaml, rationale } = next else {
+            panic!("expected a change, got {next:?}");
+        };
+        assert!(yaml.contains("Click \"Export\""), "{yaml}");
+        assert_eq!(rationale, "the button is labelled Export");
+    }
+
+    #[test]
+    fn a_change_back_to_a_version_already_run_is_run_unchanged() {
+        let tried: serde_yaml::Value = serde_yaml::from_str(FLOW).unwrap();
+        let same = next_run(
+            FLOW,
+            "Click \"Export to PDF\"",
+            Ok(patch(Some("Click \"Export to PDF\""), None)),
+            &[tried],
+        );
+        assert_eq!(
+            same,
+            NextRun::Again {
+                note: "AI proposed a change it had already tried".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_refused_change_or_a_failed_call_is_run_unchanged() {
+        let check = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - assert: page shows Total 10\n";
+        let refused = next_run(
+            check,
+            "page shows Total 10",
+            Ok(patch(Some("assert: page shows Total 11"), None)),
+            &[],
+        );
+        assert!(
+            matches!(&refused, NextRun::Again { note } if note.starts_with("AI's change was refused")),
+            "{refused:?}"
+        );
+        let failed = next_run(FLOW, "Click \"Export to PDF\"", Err("timeout".into()), &[]);
+        assert_eq!(
+            failed,
+            NextRun::Again {
+                note: "AI could not be asked for a fix: timeout".into()
+            }
+        );
+    }
 
     #[test]
     fn exec_env_opt_in_accepts_one_true_any_case_only() {

@@ -38,10 +38,15 @@ steps:
 
 When an authoring model is configured, `record` can repair a failing spec step.
 It asks the model for a minimal edit, changes only the `.flow.yaml` being
-recorded, and reruns the flow. Repair stops after three attempts, or earlier
-when the model judges the failure can't be fixed in the flow or proposes a
-change it already tried. Each attempt and edit is written
-to `<flow>.repair.json` beside the trace.
+recorded, and reruns the flow. Every attempt is one run, until a run passes
+or three attempts are spent. When the model's answer changes nothing - it
+judges the failure can't be fixed in the flow, repeats a change it already
+tried, or proposes one Flowproof refuses - the flow is run again unchanged from
+the start in a fresh session, and the model is asked again on the next
+attempt. Its verdict is one look at the app, not proof. Only a problem no run
+can change stops repair sooner: a variable with no value, a model key the
+provider refuses, or a flow file that can't be read or written. Each attempt
+and edit is written to `<flow>.repair.json` beside the trace.
 
 Repair never changes what a check expects. For a failing `assert:` it can only
 let the check wait longer, by setting or raising its `within Ns`. An edit that
@@ -60,12 +65,9 @@ Disable automatic repair when you want the original failure immediately:
 flowproof record shop.flow.yaml --no-repair
 ```
 
-A model verdict that identifies an engine limitation without trying a fix is
-provisional. Flowproof gives the whole flow one independent attempt in a fresh
-driver session. If that attempt fails the same way, the repair report retains
-both failures as evidence. A repair that exhausted its edit budget does not get
-the extra attempt. The fresh attempt does not reset the limit: if it fails, the
-repair loop gets only the attempts the first round left unused.
+With `FLOWPROOF_PROGRESS=1`, each attempt prints `[REPAIR]` lines on stderr
+for what the model answered and a `[RETRY] N of M` line for the run that
+follows.
 
 ## Healing a stale trace
 

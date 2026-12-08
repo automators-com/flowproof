@@ -21,9 +21,9 @@ use crate::recorder::RecordError;
 use crate::spec::SpecStep;
 use crate::AgentError;
 
-/// Bounds on the repair loop. The caller stops after `max_attempts` model
-/// calls, or earlier when the model calls the failure an engine gap or
-/// proposes a version of the flow it already ran.
+/// Bounds on the repair loop: `max_attempts` runs after the first failure,
+/// each after one model call. The caller stops sooner only when a run passes
+/// or fails on something no run can change; the model's answer never ends it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepairOptions {
     pub max_attempts: usize,
