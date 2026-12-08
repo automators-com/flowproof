@@ -35,6 +35,9 @@ impl Default for RepairOptions {
     }
 }
 
+/// The diagnosis category of a check that did not hold while recording.
+const CHECK_FAILED: &str = "wrong-wait-signal";
+
 /// A best-effort classification of a [`RecordError`] into plan 007's
 /// diagnosis taxonomy, plus whatever the error can name about which step
 /// failed. `failing_intent` is `None` for errors that are not about one
@@ -65,7 +68,7 @@ pub fn diagnose(err: &RecordError) -> FailureContext {
             expected,
             actual,
         } => FailureContext {
-            category: "wrong-wait-signal",
+            category: CHECK_FAILED,
             failing_intent: Some(intent.clone()),
             detail: format!("assertion '{intent}' does not hold: expected {expected}, {actual}"),
         },
@@ -204,6 +207,16 @@ pub fn propose_patch<C: ModelClient + ?Sized>(
          Repair attempt: {} of budget\n",
         ctx.category, ctx.detail, completed_steps, attempt
     );
+    // Told only that a check's expectation is protected, the model kept
+    // rewriting it anyway, and the refused edit ended repair with no retry.
+    // Saying so up front leaves it the two answers that can be applied.
+    if ctx.category == CHECK_FAILED {
+        user.push_str(
+            "The failing step is a check. What it expects is the test itself and is never \
+             changed: a step_yaml that alters it is refused. If the expected result may only \
+             have appeared late, set widen_timeout_seconds; otherwise set engine_gap.\n",
+        );
+    }
     if !previous_attempts.is_empty() {
         user.push_str(&format!(
             "Previous attempts on this same failure that did NOT fix it: {:?}\n\
@@ -371,6 +384,15 @@ pub fn widen_timeout(
             for (_, v) in map.iter_mut() {
                 if let serde_yaml::Value::String(s) = v {
                     any |= rewrite(s);
+                }
+            }
+            // A check with no window of its own waits the default. Every
+            // `assert:` form takes a trailing `within Ns`, which changes how
+            // long it waits and nothing it expects.
+            if !any {
+                if let Some(serde_yaml::Value::String(s)) = map.get_mut("assert") {
+                    *s = format!("{} within {capped}s", s.trim_end());
+                    any = true;
                 }
             }
             any
@@ -552,6 +574,62 @@ steps:
         let flow = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - Wait until page shows Home within 30s\n";
         let patched = widen_timeout(flow, 0, 99_999).expect("widen applies");
         assert!(patched.contains("within 120s"), "got: {patched}");
+    }
+
+    #[test]
+    fn widen_timeout_gives_a_check_without_a_window_one() {
+        let flow = "name: demo\napp: web\nurl: https://example.com\nsteps:\n  - assert: page shows Order placed\n";
+        let patched = widen_timeout(flow, 0, 30).expect("widen applies");
+        let doc: serde_yaml::Value = serde_yaml::from_str(&patched).expect("patched yaml parses");
+        assert_eq!(
+            doc["steps"][0]["assert"].as_str(),
+            Some("page shows Order placed within 30s")
+        );
+    }
+
+    /// Records the prompt it was sent and declines to patch.
+    #[derive(Default)]
+    struct ListeningModel {
+        user: String,
+    }
+
+    impl crate::ModelClient for ListeningModel {
+        fn complete(&mut self, _system: &str, user: &str) -> Result<String, crate::AgentError> {
+            self.user = user.to_string();
+            Ok(r#"{"engine_gap": "nothing to try", "rationale": "-"}"#.into())
+        }
+        fn identity(&self) -> (String, String) {
+            ("scripted".into(), "scripted".into())
+        }
+    }
+
+    #[test]
+    fn the_model_is_told_up_front_that_a_check_keeps_its_expectation() {
+        let flow = "name: x\napp: web\nsteps:\n  - assert: page shows Total 10\n";
+        let check = diagnose(&RecordError::AssertMismatch {
+            intent: "page shows Total 10".into(),
+            expected: "the page to show 'Total 10'".into(),
+            actual: "it never did".into(),
+        });
+        let mut model = ListeningModel::default();
+        propose_patch(&mut model, flow, &check, &[], 1, &[]).expect("a proposal comes back");
+        assert!(
+            model.user.contains("The failing step is a check"),
+            "{}",
+            model.user
+        );
+
+        let action = diagnose(&RecordError::ElementNotFound {
+            intent: "Click save".into(),
+            selector: "text=Save".into(),
+            hint: None,
+        });
+        propose_patch(&mut model, flow, &action, &[], 1, &[]).expect("a proposal comes back");
+        assert!(
+            !model.user.contains("The failing step is a check"),
+            "{}",
+            model.user
+        );
     }
 
     #[test]
