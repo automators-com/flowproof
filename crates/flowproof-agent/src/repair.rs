@@ -18,7 +18,7 @@
 
 use crate::llm::ModelClient;
 use crate::recorder::RecordError;
-use crate::spec::FlowSpec;
+use crate::spec::{FlowSpec, SpecStep};
 use crate::AgentError;
 
 /// Bounds on the repair loop. The caller stops after `max_attempts` failed
@@ -34,9 +34,6 @@ impl Default for RepairOptions {
         Self { max_attempts: 3 }
     }
 }
-
-/// The diagnosis category of a check that did not hold while recording.
-const CHECK_FAILED: &str = "wrong-wait-signal";
 
 /// A best-effort classification of a [`RecordError`] into plan 007's
 /// diagnosis taxonomy, plus whatever the error can name about which step
@@ -68,7 +65,7 @@ pub fn diagnose(err: &RecordError) -> FailureContext {
             expected,
             actual,
         } => FailureContext {
-            category: CHECK_FAILED,
+            category: "wrong-wait-signal",
             failing_intent: Some(intent.clone()),
             detail: format!("assertion '{intent}' does not hold: expected {expected}, {actual}"),
         },
@@ -143,6 +140,30 @@ pub enum RepairError {
     AssertionProtected(String),
 }
 
+/// Whether the step that failed is a check, read from the flow file. The
+/// error kind cannot say: a click whose target never appears fails as an
+/// unmet assertion too (`assertion 'Click "Export"' does not hold`).
+fn is_check_step(flow_yaml: &str, failing_intent: &str) -> bool {
+    fn find(steps: &serde_yaml::Value, intent: &str) -> Option<bool> {
+        steps.as_sequence()?.iter().find_map(|step| {
+            let matches = serde_yaml::from_value::<SpecStep>(step.clone())
+                .is_ok_and(|s| s.intent() == intent);
+            if matches {
+                return Some(is_assertion(step));
+            }
+            let map = step.as_mapping()?;
+            let inner = map
+                .get("steps")
+                .or_else(|| map.get("repeat")?.get("steps"))?;
+            find(inner, intent)
+        })
+    }
+    serde_yaml::from_str::<serde_yaml::Value>(flow_yaml)
+        .ok()
+        .and_then(|doc| find(doc.get("steps")?, failing_intent))
+        .unwrap_or(false)
+}
+
 /// An `assert...:` step - `assert:`, `assert_sql:`, `assert_api:` and the rest.
 fn is_assertion(step: &serde_yaml::Value) -> bool {
     step.as_mapping().is_some_and(|m| {
@@ -210,7 +231,7 @@ pub fn propose_patch<C: ModelClient + ?Sized>(
     // Told only that a check's expectation is protected, the model kept
     // rewriting it anyway, and the refused edit ended repair with no retry.
     // Saying so up front leaves it the two answers that can be applied.
-    if ctx.category == CHECK_FAILED {
+    if is_check_step(flow_yaml, failing_intent) {
         user.push_str(
             "The failing step is a check. What it expects is the test itself and is never \
              changed: a step_yaml that alters it is refused. If the expected result may only \
@@ -619,14 +640,26 @@ steps:
             model.user
         );
 
-        let action = diagnose(&RecordError::ElementNotFound {
-            intent: "Click save".into(),
-            selector: "text=Save".into(),
-            hint: None,
+        // A click whose target never appears fails as an unmet assertion
+        // too; it is still not a check.
+        let flow = "name: x\napp: web\nsteps:\n  - Click \"Export to PDF\"\n";
+        let click = diagnose(&RecordError::AssertMismatch {
+            intent: "Click \"Export to PDF\"".into(),
+            expected: "'Export to PDF'".into(),
+            actual: "page shows 'Greeter Greet'".into(),
         });
-        propose_patch(&mut model, flow, &action, &[], 1, &[]).expect("a proposal comes back");
+        propose_patch(&mut model, flow, &click, &[], 1, &[]).expect("a proposal comes back");
         assert!(
             !model.user.contains("The failing step is a check"),
+            "{}",
+            model.user
+        );
+
+        // A check inside a block is found there.
+        let flow = "name: x\napp: web\nsteps:\n  - when: page shows Summary\n    steps:\n      - assert: page shows Total 10\n";
+        propose_patch(&mut model, flow, &check, &[], 1, &[]).expect("a proposal comes back");
+        assert!(
+            model.user.contains("The failing step is a check"),
             "{}",
             model.user
         );
