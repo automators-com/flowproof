@@ -21,9 +21,9 @@ use crate::recorder::RecordError;
 use crate::spec::SpecStep;
 use crate::AgentError;
 
-/// Bounds on the repair loop. The caller stops after `max_attempts` failed
-/// reruns, or earlier if [`FailureContext::category`] repeats with no
-/// progress — see plan 007's "engine-gap stop condition".
+/// Bounds on the repair loop: `max_attempts` runs after the first failure,
+/// each after one model call. The caller stops sooner only when a run passes
+/// or fails on something no run can change; the model's answer never ends it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepairOptions {
     pub max_attempts: usize,
@@ -242,10 +242,18 @@ pub fn propose_patch<C: ModelClient + ?Sized>(
         user.push_str(&format!(
             "Previous attempts on this same failure that did NOT fix it: {:?}\n\
              Propose something materially different, or set engine_gap if \
-             nothing left is worth trying.\n",
+             no edit to this step can fix it.\n",
             previous_attempts
         ));
     }
+    // The loop runs the flow again on every attempt, whatever the answer.
+    // Told nothing, the model wrote "Stopping the retries here" into an
+    // engine_gap reason, and the log then showed the flow running again.
+    user.push_str(
+        "Whatever you answer, Flowproof runs the flow again afterwards, until it passes \
+         or the attempts run out. An engine_gap reason explains why no edit to this step \
+         can fix it; it does not stop the retries, so do not say it does.\n",
+    );
 
     let raw = client.complete(system, &user).map_err(RepairError::Model)?;
     let mut patch = parse_patch(&raw)?;
@@ -776,6 +784,23 @@ steps:
         fn identity(&self) -> (String, String) {
             ("scripted".into(), "scripted".into())
         }
+    }
+
+    #[test]
+    fn the_model_is_told_the_flow_runs_again_whatever_it_answers() {
+        let flow = "name: x\napp: web\nsteps:\n  - Click \"Export to PDF\"\n";
+        let ctx = diagnose(&RecordError::ElementNotFound {
+            intent: "Click \"Export to PDF\"".into(),
+            selector: "text=Export to PDF".into(),
+            hint: None,
+        });
+        let mut model = ListeningModel::default();
+        propose_patch(&mut model, flow, &ctx, &[], 1, &[]).expect("a proposal comes back");
+        assert!(
+            model.user.contains("it does not stop the retries"),
+            "{}",
+            model.user
+        );
     }
 
     #[test]
