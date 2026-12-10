@@ -460,6 +460,12 @@
         },
         "found_in": {
           "$ref": "#/$defs/found_in"
+        },
+        "selected_options": {
+          "type": "array",
+          "description": "For a step that picked from a dropdown: the visible text of each option the step left selected, in the control's order. Not recorded when the step names its option through a ${...} reference.",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1, "maxLength": 200 }
         }
       }
     },

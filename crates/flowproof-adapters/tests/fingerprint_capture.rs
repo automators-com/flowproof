@@ -209,3 +209,83 @@ fn fingerprints_name_the_ui5_control_of_its_root_element() {
     );
     assert_eq!(fingerprint("#plain").ui5_type, None, "no UI5 control");
 }
+
+/// The insurance sum is the shape that asked for this: its options carry a
+/// machine value and read as something else entirely.
+const DROPDOWNS: &str = r#"<!doctype html><html><head><title>Product</title></head><body>
+    <select id="sum">
+      <option value="default">- please select -</option>
+      <option value="3000000">   3.000.000,00</option>
+      <option value="5000000">5.000.000,00</option>
+    </select>
+    <select id="cover"><option value="1">No Coverage</option><option value="2">Full
+          Coverage</option></select>
+    <select id="blank"><option value=""></option><option value="x">X</option></select>
+    <select id="extras" multiple>
+      <option value="a">Alarm</option><option value="b">Bluetooth</option>
+      <option value="c">Cruise control</option>
+    </select>
+    <input id="city">
+    </body></html>"#;
+
+/// What a dropdown reads as after a step picked from it, however the step
+/// named its option: the option's visible text, never its value.
+#[test]
+fn a_dropdown_reads_as_its_selected_options_visible_text() {
+    if std::env::var("FLOWPROOF_E2E").as_deref() != Ok("1") {
+        eprintln!("skipping selected options capture: set FLOWPROOF_E2E=1 to run it");
+        return;
+    }
+    let _guard = flowproof_adapters::SharedBrowserGuard::new();
+    let mut driver = flowproof_adapters::WebAppDriver::new().expect("browser launches");
+    let origin = serve(DROPDOWNS);
+    driver
+        .launch(&origin, "", std::time::Duration::from_secs(30))
+        .expect("page opens");
+    let texts = |texts: &[&str]| Some(texts.iter().map(|t| t.to_string()).collect::<Vec<_>>());
+    let mut pick = |target: &str, wanted: &str| {
+        driver
+            .type_text(&UiaSelector::css(target), wanted)
+            .expect("selects");
+        driver
+            .selected_options(&UiaSelector::css(target))
+            .expect("reads")
+    };
+
+    // Named by its value: the text is nothing like what the step wrote.
+    assert_eq!(pick("#sum", "3000000"), texts(&["3.000.000,00"]));
+    // Named by its text, and by the start of it: the whole text, on one line.
+    assert_eq!(pick("#sum", "5.000.000,00"), texts(&["5.000.000,00"]));
+    assert_eq!(pick("#cover", "Full"), texts(&["Full Coverage"]));
+    // A text box's value is never read as an option.
+    assert_eq!(pick("#city", "Vienna"), None);
+
+    // An option that reads as nothing is reported as it is; whether that is
+    // worth recording is the recorder's call.
+    assert_eq!(
+        driver
+            .selected_options(&UiaSelector::css("#blank"))
+            .expect("reads"),
+        texts(&[""])
+    );
+    // Several at once, in the control's order rather than the step's.
+    driver
+        .select_options(
+            &UiaSelector::css("#extras"),
+            &["c".to_string(), "Alarm".to_string()],
+        )
+        .expect("selects");
+    assert_eq!(
+        driver
+            .selected_options(&UiaSelector::css("#extras"))
+            .expect("reads"),
+        texts(&["Alarm", "Cruise control"])
+    );
+    assert_eq!(
+        driver
+            .selected_options(&UiaSelector::css("#missing"))
+            .expect("reads"),
+        None,
+        "a target that is not there has nothing selected"
+    );
+}

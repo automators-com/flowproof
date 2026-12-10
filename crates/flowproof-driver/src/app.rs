@@ -677,6 +677,19 @@ pub trait AppDriver {
         Ok(None)
     }
 
+    /// The visible text of each option `selector`'s dropdown has selected
+    /// right now, in the control's own order. Read at record time, straight
+    /// after a step picked from it, so the trace can say what the chosen
+    /// option reads as when the flow named it by its value or by the start
+    /// of its text. `None` (the default) when the target is not a dropdown
+    /// with options, or the driver cannot read one.
+    fn selected_options(
+        &mut self,
+        _selector: &UiaSelector,
+    ) -> Result<Option<Vec<String>>, DriverError> {
+        Ok(None)
+    }
+
     /// Read what the app shows right now, after a step failed, so the
     /// failure can name the screen and the app's own message. Best-effort:
     /// `None` (the default) when the driver has nothing to add.
@@ -2112,6 +2125,13 @@ impl AppDriver for Box<dyn AppDriver> {
         selector: &UiaSelector,
     ) -> Result<Option<flowproof_trace::format::Fingerprint>, DriverError> {
         (**self).fingerprint(selector)
+    }
+
+    fn selected_options(
+        &mut self,
+        selector: &UiaSelector,
+    ) -> Result<Option<Vec<String>>, DriverError> {
+        (**self).selected_options(selector)
     }
 
     fn surface_parts(&mut self) -> Result<Vec<SurfacePart>, DriverError> {

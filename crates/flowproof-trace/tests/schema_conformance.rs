@@ -108,6 +108,33 @@ fn observed_found_in_names_a_control_not_its_text() {
     assert!(validator.validate(&extra).is_err(), "no text field");
 }
 
+/// A dropdown step's `selected_options` is the text of each option it left
+/// selected: a non-empty list of non-empty strings, absent otherwise.
+#[test]
+fn observed_selected_options_are_the_chosen_options_text() {
+    let validator = validator();
+    let line = r##"{"id":"s0001","intent":"Select 3000000 from the \"id:insurancesum\" field","action":{"type":"type_text","params":{"text":"3000000"}},"selectors":[{"tier":"native_id","provenance":"web","payload":{"css":"#insurancesum"}}],"sync":{"pre":[],"post":[]},"artifacts":{},"observed":{"fingerprint":{"kind":"select"},"selected_options":["3.000.000,00"]}}"##;
+    let raw: serde_json::Value = serde_json::from_str(line).expect("JSON");
+    assert!(
+        validator.validate(&raw).is_ok(),
+        "{:?}",
+        validator.iter_errors(&raw).next()
+    );
+    let parsed = TraceLine::parse(line).expect("parses");
+    assert_eq!(serde_json::to_value(&parsed).expect("serializes"), raw);
+
+    for bad in [
+        serde_json::json!([]),
+        serde_json::json!([""]),
+        serde_json::json!("3.000.000,00"),
+        serde_json::json!(["x".repeat(201)]),
+    ] {
+        let mut wrong = raw.clone();
+        wrong["observed"]["selected_options"] = bad.clone();
+        assert!(validator.validate(&wrong).is_err(), "{bad}");
+    }
+}
+
 /// #912: a UI5 control's class validates and round-trips; anything that is
 /// not a dotted class name (free text could carry a value) does not validate.
 #[test]

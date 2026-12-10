@@ -3651,6 +3651,40 @@ impl AppDriver for WebAppDriver {
         }))
     }
 
+    /// What a `<select>` has selected, as its options read on screen:
+    /// `option.text`, the option's text with whitespace collapsed, in the
+    /// control's own order. `None` for anything that is not a `<select>`,
+    /// for a target that is no longer there, and for one inside a frame
+    /// (a framed dropdown is typed into, not picked from, so there is no
+    /// pick to describe). Best-effort, like `fingerprint`.
+    fn selected_options(
+        &mut self,
+        selector: &UiaSelector,
+    ) -> Result<Option<Vec<String>>, DriverError> {
+        if selector.frame.is_some() {
+            return Ok(None);
+        }
+        let Some(locator) = Self::locator_of(selector) else {
+            return Ok(None);
+        };
+        let Some(element) = self.try_find(&locator)? else {
+            return Ok(None);
+        };
+        let raw = element
+            .call_js_fn(
+                r#"function() {
+                    if (this.tagName !== 'SELECT') { return null; }
+                    return JSON.stringify(Array.from(this.selectedOptions).map(o => o.text));
+                }"#,
+                vec![],
+                false,
+            )
+            .ok()
+            .and_then(|r| r.value)
+            .and_then(|v| v.as_str().map(str::to_owned));
+        Ok(raw.and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok()))
+    }
+
     /// Read the browser's own computed accessibility identity for
     /// `selector`'s target (docs/fiori-reliability/FINDINGS.md's design
     /// note for the `a11y` tier). `cell`/`scope` targets are addressed by

@@ -213,6 +213,7 @@ impl AppDriver for SurfaceRegistry {
         fn a11y_hint(&mut self, selector: &UiaSelector) -> Result<Option<A11yHints>, DriverError>;
         fn native_hint(&mut self, selector: &UiaSelector) -> Result<Option<String>, DriverError>;
         fn fingerprint(&mut self, selector: &UiaSelector) -> Result<Option<flowproof_trace::format::Fingerprint>, DriverError>;
+        fn selected_options(&mut self, selector: &UiaSelector) -> Result<Option<Vec<String>>, DriverError>;
         fn probe_frame(&mut self, query: &FrameQuery) -> Result<FrameProbe, DriverError>;
         fn element_exists(&mut self, selector: &UiaSelector) -> Result<bool, DriverError>;
         fn invoke(&mut self, selector: &UiaSelector) -> Result<(), DriverError>;
@@ -592,6 +593,7 @@ mod tests {
                     ..Default::default()
                 },
             );
+            mock.selected.insert("#make".into(), vec!["BMW".into()]);
             Ok(Box::new(mock))
         });
         let target = AppTarget {
@@ -609,5 +611,11 @@ mod tests {
             .expect("routes")
             .expect("the active driver answered");
         assert_eq!(fingerprint.kind.as_deref(), Some("select"));
+        // The same hole, the same guard: what a dropdown has selected.
+        let selected = reg
+            .selected_options(&UiaSelector::css("#make"))
+            .expect("routes")
+            .expect("the active driver answered");
+        assert_eq!(selected, ["BMW"]);
     }
 }
