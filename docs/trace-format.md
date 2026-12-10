@@ -353,6 +353,18 @@ already follows.
   absent when X spanned controls or appeared in more than one, and on
   adapters that cannot attribute text to controls (only SAP GUI can today).
   The check itself stays page-wide.
+  A step that picked from a dropdown can carry `selected_options`: the
+  visible text of each option the step left selected, in the control's own
+  order (`["3.000.000,00"]`). A flow may name an option by its `value`
+  attribute or by the start of its text, and replay matches either, so
+  `params.text` is not always what the option shows; an exporter for a tool
+  that matches the shown text only (Tosca's ComboBox) reads it here. Replay
+  never does. It is the one value `observed` carries, and only ever the
+  other name of a literal the step already holds: it is not recorded when
+  the step names its option through a `${...}` reference, when an option's
+  text is empty, longer than 200 characters, or contains a value one of the
+  flow's `${VAR}` references resolves to. Only the web adapter fills it,
+  for a native `<select>`.
 - `spec_step` (optional): which step of the spec's `steps:` produced this
   one, counted from 1 the way a person reads the file. Each step inside an
   `in:` block counts on its own; a `when:` or `repeat:` block counts once,

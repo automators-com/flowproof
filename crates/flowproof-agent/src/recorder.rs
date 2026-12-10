@@ -3203,6 +3203,41 @@ fn page_check_found_in<D: AppDriver>(
     })
 }
 
+/// The longest option text kept. A longer one is dropped rather than cut:
+/// an exporter matches the text whole, and a cut text matches nothing.
+const SELECTED_OPTION_MAX_CHARS: usize = 200;
+
+/// What a dropdown reads as straight after a step picked from it: the
+/// visible text of each selected option. A flow may name an option by its
+/// `value` or by the start of its text, and the driver matches either, so
+/// what the step wrote is not always what the option shows - and a tool
+/// that matches the shown text only (Tosca's ComboBox) needs the latter.
+///
+/// Best-effort evidence, so every doubt records nothing: a target that is
+/// not a dropdown or is already gone, an option with no text, one too long
+/// to keep whole, and one holding a value a `${VAR}` of this flow resolves
+/// to. The caller does not ask at all for a step that names its option
+/// through a `${...}` reference.
+fn selected_options_seen<D: AppDriver>(
+    driver: &mut D,
+    target: &UiaSelector,
+    secrets: &[String],
+) -> Vec<String> {
+    let Ok(Some(selected)) = driver.selected_options(target) else {
+        return Vec::new();
+    };
+    let keep = |text: &String| {
+        !text.is_empty()
+            && text.chars().count() <= SELECTED_OPTION_MAX_CHARS
+            && !secrets.iter().any(|s| text.contains(s.as_str()))
+    };
+    if selected.iter().all(keep) {
+        selected
+    } else {
+        Vec::new()
+    }
+}
+
 fn rejected_fields<D: AppDriver>(driver: &mut D) -> Result<Vec<RejectedField>, RecordError> {
     let Some(scene) = driver.scene()? else {
         return Ok(Vec::new());
@@ -4367,6 +4402,14 @@ fn record_steps<D: AppDriver, C: ModelClient>(
             // reply resolves here, exactly like TypeText.
             // Where a page check found its text, once it holds (#906).
             let mut found_in: Option<flowproof_trace::format::FoundIn> = None;
+            // What a dropdown read as once this step had picked from it.
+            // Only asked of a target that may be one: a fingerprint naming
+            // another kind of control settles it without a read.
+            let mut selected_options: Vec<String> = Vec::new();
+            let may_be_dropdown = observed_before
+                .as_ref()
+                .and_then(|seen| seen.kind.as_deref())
+                .is_none_or(|kind| kind == "select");
             let armed_dialog = crate::rules::action_dialog(&action).cloned();
             if let Some(dialog) = &armed_dialog {
                 driver.arm_dialog(crate::rules::dialog_arm(dialog)?)?;
@@ -4467,6 +4510,11 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                     // One commit for the whole set. A missing option fails
                     // the step in the driver, before anything is selected.
                     driver.select_options(targeted(), values)?;
+                    // Only for options the flow names outright (see TypeText).
+                    if !values.iter().any(|v| v.contains("${")) {
+                        selected_options =
+                            selected_options_seen(driver, targeted(), &fingerprint_secrets);
+                    }
                 }
                 ResolvedAction::TypeText { text, .. } => {
                     // `${captured.x}` and `${VAR}` both resolve at the moment
@@ -4529,6 +4577,16 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                             expected: format!("'{value}' to appear in the field"),
                             actual: "it never appeared on screen - the click missed the field, or the keystrokes went to something else".to_string(),
                         });
+                    }
+                    // A dropdown takes the option by its value or the start
+                    // of its text as readily as by its whole text; note what
+                    // the chosen option reads as, now, before a later step
+                    // changes it. Never for a value that came from a `${VAR}`
+                    // or a capture: the option's text is that value under
+                    // its other name, and the trace stores only the reference.
+                    if value == *text && may_be_dropdown {
+                        selected_options =
+                            selected_options_seen(driver, targeted(), &fingerprint_secrets);
                     }
                     // An autocomplete that only takes a value picked from its
                     // list (Stadtwerke Flensburg's postcode and street) left
@@ -5362,6 +5420,13 @@ fn record_steps<D: AppDriver, C: ModelClient>(
             if let Some(found) = found_in.take() {
                 if let Some(step) = steps.last_mut() {
                     step.observed.get_or_insert_with(Default::default).found_in = Some(found);
+                }
+            }
+            if !selected_options.is_empty() {
+                if let Some(step) = steps.last_mut() {
+                    step.observed
+                        .get_or_insert_with(Default::default)
+                        .selected_options = std::mem::take(&mut selected_options);
                 }
             }
             // Harvest record-time hints for a cell target (#58): the
@@ -8692,6 +8757,116 @@ steps:
             .expect("third step")
             .contains("observed"));
         std::fs::remove_file(&out).ok();
+    }
+
+    /// A dropdown step notes what its chosen option reads as, because the
+    /// flow may have named it by value ("3000000" for "3.000.000,00") and a
+    /// tool that matches the shown text needs the latter. A text box, whose
+    /// fingerprint says it is not a dropdown, is never asked.
+    #[test]
+    fn a_dropdown_step_records_what_its_option_reads_as() {
+        let spec = FlowSpec::parse(
+            "name: Options\napp: web\nurl: https://example.test\nsteps:\n  \
+             - rules: Select 3000000 from the \"css:#sum\" field\n  \
+             - rules: Select Full from the \"css:#cover\" field\n  \
+             - rules: Type Vienna into the \"css:#city\" field\n  \
+             - rules: Type Graz into the \"css:#plain\" field\n",
+        )
+        .expect("spec parses");
+        let mut driver = MockAppDriver::new(&["#sum", "#cover", "#city", "#plain"]);
+        let kind = |kind: &str| flowproof_trace::format::Fingerprint {
+            kind: Some(kind.into()),
+            ..Default::default()
+        };
+        driver.fingerprints.insert("#sum".into(), kind("select"));
+        driver
+            .fingerprints
+            .insert("#city".into(), kind("input[text]"));
+        let selected = |text: &str| vec![text.to_string()];
+        driver
+            .selected
+            .insert("#sum".into(), selected("3.000.000,00"));
+        // No fingerprint at all: the read itself decides.
+        driver
+            .selected
+            .insert("#cover".into(), selected("Full Coverage"));
+        // A driver that would answer for a text box is not asked.
+        driver.selected.insert("#city".into(), selected("Vienna"));
+        let out = std::env::temp_dir().join("flowproof-selected-options.trace.jsonl");
+        record(&spec, &mut driver, &out).expect("records");
+        let trace = std::fs::read_to_string(&out).expect("trace written");
+        let steps: Vec<Step> = trace
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str(line).expect("step"))
+            .collect();
+        let seen = |i: usize| {
+            steps[i]
+                .observed
+                .as_ref()
+                .map(|o| o.selected_options.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(seen(0), ["3.000.000,00"], "named by value");
+        assert_eq!(seen(1), ["Full Coverage"], "named by the start of its text");
+        assert!(
+            seen(2).is_empty(),
+            "a text box has no option: {:?}",
+            seen(2)
+        );
+        assert!(seen(3).is_empty(), "nothing read, nothing recorded");
+        // What the step wrote is untouched: replay still matches by it.
+        assert!(trace.contains(r#""params":{"text":"3000000"}"#), "{trace}");
+        assert!(
+            !trace.contains(r#""selected_options":[]"#),
+            "absent, never empty: {trace}"
+        );
+    }
+
+    /// The option's text is the step's value under another name, so it is
+    /// kept only for a value the flow writes out. A `${VAR}`, a text that
+    /// holds a resolved value, an option that reads as nothing and one too
+    /// long to keep whole all record nothing.
+    #[test]
+    fn a_dropdown_step_never_records_a_referenced_or_unusable_option() {
+        std::env::set_var("FP_RECORDER_PLAN", "platinum-plan-4711");
+        let spec = FlowSpec::parse(
+            "name: Options\napp: web\nurl: https://example.test\nsteps:\n  \
+             - rules: Select ${FP_RECORDER_PLAN} from the \"css:#plan\" field\n  \
+             - rules: Select 2 from the \"css:#leak\" field\n  \
+             - rules: Select 3 from the \"css:#blank\" field\n  \
+             - rules: Select 4 from the \"css:#long\" field\n  \
+             - rules: Select 5 from the \"css:#fine\" field\n",
+        )
+        .expect("spec parses");
+        let mut driver = MockAppDriver::new(&["#plan", "#leak", "#blank", "#long", "#fine"]);
+        let selected = |text: &str| vec![text.to_string()];
+        driver
+            .selected
+            .insert("#plan".into(), selected("Platinum plan"));
+        driver.selected.insert(
+            "#leak".into(),
+            selected("Upgrade to platinum-plan-4711 today"),
+        );
+        driver.selected.insert("#blank".into(), selected(""));
+        driver
+            .selected
+            .insert("#long".into(), selected(&"x".repeat(201)));
+        driver.selected.insert("#fine".into(), selected("Five"));
+        let out = std::env::temp_dir().join("flowproof-selected-options-refs.trace.jsonl");
+        record(&spec, &mut driver, &out).expect("records");
+        std::env::remove_var("FP_RECORDER_PLAN");
+        let trace = std::fs::read_to_string(&out).expect("trace written");
+        assert!(
+            !trace.contains("platinum-plan-4711") && !trace.contains("Platinum plan"),
+            "neither a resolved value nor its option text reaches the trace: {trace}"
+        );
+        assert_eq!(
+            trace.matches("selected_options").count(),
+            1,
+            "only the option the flow wrote out is kept: {trace}"
+        );
+        assert!(trace.contains(r#""selected_options":["Five"]"#), "{trace}");
     }
 
     /// #910: a click that submits or navigates takes its own target off the

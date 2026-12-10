@@ -4,6 +4,21 @@ All notable changes to flowproof are recorded here. Versions follow the
 workspace version (Rust crates, the Python wheel, and the npm package move
 together).
 
+## Unreleased
+
+- **A recording now keeps the visible text of the option a dropdown step
+  picked.** A step such as `Select 3000000 from the "id:insurancesum" field`
+  can name an option by its `value` attribute or by the start of its text,
+  and Flowproof matches either. The trace kept only what the step wrote, so
+  an exporter for a tool that matches an option's visible text, such as
+  Tosca's ComboBox, wrote a value the tool rejected ("'3000000' is not a
+  valid option"). A step that picks from a `<select>` on the web now carries
+  `observed.selected_options` with the text of each selected option, for
+  example `["3.000.000,00"]`. Replay does not read it, so existing traces
+  replay as before; record a flow again to add it. It is left out when the
+  step names its option through a `${...}` reference, so a value from a
+  variable is still never written to a trace.
+
 ## 0.28.0
 
 - **Repair while recording now uses every attempt `--repair-attempts` allows.**

@@ -84,6 +84,9 @@ pub struct MockAppDriver {
     pub dragged: Vec<(String, String)>,
     /// Fingerprints returned by `fingerprint`, keyed like `disabled`.
     pub fingerprints: HashMap<String, flowproof_trace::format::Fingerprint>,
+    /// What `selected_options` answers, keyed like `fingerprints`: the
+    /// visible text of the options a dropdown has selected.
+    pub selected: HashMap<String, Vec<String>>,
     /// Element keys that report as disabled via `element_enabled`.
     pub disabled: Vec<String>,
     /// Scripted text sequences: each `read_text` on the key pops the next
@@ -362,6 +365,16 @@ impl AppDriver for MockAppDriver {
         Ok(key
             .filter(|k| self.elements.contains(k))
             .and_then(|k| self.fingerprints.get(k).cloned()))
+    }
+
+    fn selected_options(
+        &mut self,
+        selector: &UiaSelector,
+    ) -> Result<Option<Vec<String>>, DriverError> {
+        let key = selector.automation_id.as_ref().or(selector.css.as_ref());
+        Ok(key
+            .filter(|k| self.elements.contains(k))
+            .and_then(|k| self.selected.get(k).cloned()))
     }
 
     fn element_enabled(&mut self, selector: &UiaSelector) -> Result<bool, DriverError> {

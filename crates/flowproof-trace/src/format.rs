@@ -418,6 +418,16 @@ pub struct Observed {
     /// X spanned controls or appeared in more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found_in: Option<FoundIn>,
+    /// For a step that picked from a dropdown: the visible text of each
+    /// option the step left selected, in the control's own order. A flow
+    /// may name an option by its `value` attribute or by the start of its
+    /// text, and replay matches either; an exporter for a tool that matches
+    /// the visible text only (Tosca's ComboBox) reads the text from here.
+    /// The one value `observed` carries, and only ever the other name of a
+    /// literal the step already holds: it is not recorded when the step
+    /// names its option through a `${...}` reference.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_options: Vec<String>,
 }
 
 /// A control named by its place in the app, never by what it showed.
