@@ -35,7 +35,7 @@ from flowproof.flow import (  # noqa: E402
     run,
 )
 
-__version__ = "0.28.0"
+__version__ = "0.29.0"
 
 __all__ = [
     "ClarificationNeeded",

@@ -4,7 +4,7 @@ All notable changes to flowproof are recorded here. Versions follow the
 workspace version (Rust crates, the Python wheel, and the npm package move
 together).
 
-## Unreleased
+## 0.29.0
 
 - **A repair while recording no longer rewrites the whole flow file.** A
   repaired step was written back from parsed YAML, which deleted every
