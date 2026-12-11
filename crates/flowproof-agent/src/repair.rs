@@ -372,13 +372,26 @@ fn step_at<'a>(
     list.get_mut(last).ok_or_else(out_of_range)
 }
 
+/// The flow file's text with the step at `step_path` taken from `doc`, the
+/// parsed flow that already holds the repaired step. Only the step's own
+/// lines change (#939); where they can't be found for certain (a flow-style
+/// list) the whole document is written from `doc`, which drops comments.
+fn written_back(
+    flow_yaml: &str,
+    step_path: &[usize],
+    mut doc: serde_yaml::Value,
+) -> Result<String, RepairError> {
+    let step = step_at(&mut doc, step_path)?.clone();
+    match crate::flow_text::replace_step(flow_yaml, step_path, &step, &doc) {
+        Some(text) => Ok(text),
+        None => serde_yaml::to_string(&doc).map_err(RepairError::Yaml),
+    }
+}
+
 /// Apply a proposed patch to the flow's raw YAML source, replacing the
-/// step at `step_path` (see [`find_step_path`]) with `patch.step_yaml`. Returns the new
-/// full document text. This is a whole-document round-trip through
-/// `serde_yaml::Value` rather than a text-level line edit, so it does not
-/// preserve comments or formatting elsewhere in the file — an accepted
-/// trade for a correct, generic single-step replacement (see plan 007's
-/// open questions).
+/// step at `step_path` (see [`find_step_path`]) with `patch.step_yaml`.
+/// Returns the new full document text, in which only that step's lines
+/// differ from `flow_yaml` (see [`written_back`]).
 pub fn apply_patch(
     flow_yaml: &str,
     step_path: &[usize],
@@ -408,7 +421,7 @@ pub fn apply_patch(
         return Err(RepairError::AssertionProtected(written.trim().to_string()));
     }
     *step = replacement;
-    serde_yaml::to_string(&doc).map_err(RepairError::Yaml)
+    written_back(flow_yaml, step_path, doc)
 }
 
 /// Hard ceiling on a model-widened timeout. Without this, a model that
@@ -469,7 +482,7 @@ pub fn widen_timeout(
             "step has no `within Ns` wait window to widen".to_string(),
         ));
     }
-    serde_yaml::to_string(&doc).map_err(RepairError::Yaml)
+    written_back(flow_yaml, step_path, doc)
 }
 
 /// One iteration of the repair loop, for reporting purposes.
@@ -693,6 +706,44 @@ steps:
   - Click \"Done\"
 ";
         assert_eq!(find_step_path(flow, "Click \"Done\""), Some(vec![1]));
+    }
+
+    /// Issue #939: a one-step repair wrote the whole flow back from parsed
+    /// YAML, which deleted every comment in the file, re-indented every
+    /// step and dropped the quotes round a timestamp. Both apply paths now
+    /// change the step's own lines and nothing else.
+    #[test]
+    fn a_repair_leaves_the_rest_of_the_flow_file_as_written() {
+        let flow = "name: Insurance
+app: web
+browser:
+  clock:
+    at: \"2026-08-04T12:00:00Z\"
+url: https://example.com
+steps:
+  # Open the Truck application.
+  - rules: Click the 1st \"id:nav_truck\"
+
+  # Enter Vehicle Data.
+  - rules: Select BMW from the \"id:makee\" field
+  - assert: page shows Sent within 5s   # the mail is slow
+";
+        let patched = apply_patch(flow, &[1], "rules: Select BMW from the \"id:make\" field")
+            .expect("patch applies");
+        assert_eq!(patched, flow.replace("id:makee", "id:make"));
+        let widened = widen_timeout(flow, &[2], 30).expect("widen applies");
+        assert_eq!(widened, flow.replace("within 5s", "within 30s"));
+    }
+
+    /// A flow whose step list isn't laid out one item per line can't be
+    /// edited in place; it is still repaired, by writing the parsed flow.
+    #[test]
+    fn a_flow_style_step_list_is_still_patched() {
+        let flow = "name: demo\napp: web\nsteps: [Click \"Old\", Click \"Keep\"]\n";
+        let patched = apply_patch(flow, &[0], "Click \"New\"").expect("patch applies");
+        let doc: serde_yaml::Value = serde_yaml::from_str(&patched).expect("patched yaml parses");
+        assert_eq!(doc["steps"][0].as_str(), Some("Click \"New\""));
+        assert_eq!(doc["steps"][1].as_str(), Some("Click \"Keep\""));
     }
 
     #[test]

@@ -6,6 +6,12 @@ together).
 
 ## Unreleased
 
+- **A repair while recording no longer rewrites the whole flow file.** A
+  repaired step was written back from parsed YAML, which deleted every
+  comment in the file, re-indented every step and dropped quotes. A repair
+  now replaces the step's own lines and leaves every other line as written,
+  for a rewritten step and for a widened `within Ns` wait. A flow-style step
+  list (`steps: [a, b]`) can't be edited in place and is still written whole.
 - **A recording now keeps the visible text of the option a dropdown step
   picked.** A step such as `Select 3000000 from the "id:insurancesum" field`
   can name an option by its `value` attribute or by the start of its text,

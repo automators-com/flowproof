@@ -12,6 +12,7 @@ pub mod code_author;
 pub mod doc_author;
 pub mod doc_formats;
 pub mod draft_assembly;
+mod flow_text;
 pub mod heal;
 pub mod llm;
 pub mod recorder;
