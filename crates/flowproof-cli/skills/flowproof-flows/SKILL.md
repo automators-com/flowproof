@@ -32,6 +32,36 @@ Pass `cwd` when the flow is in a different project from the one the agent
 started in; every result echoes the `cwd` it used. Leave `headed` off: runs
 are headless unless the user asks to watch.
 
+## A flow that enters data
+
+Get the data before you write the flow. A step that enters a value names it
+as a variable, and the values come from a file:
+
+```yaml
+steps:
+  - Type ${FIRST_NAME} into the "First name" field
+  - assert: page shows Welcome, ${FIRST_NAME}
+```
+
+```yaml
+# signup.values.yaml
+FIRST_NAME: "Ada"
+```
+
+- Put the values in a YAML file of `NAME: "value"` pairs and pass its path as
+  `vars`, to `flowproof_record` and to `flowproof_run`. Use `var`, an object,
+  to replay the same trace with other values.
+- If another tool supplies test data, such as a test-data generator or the
+  system of record, call it first and write what it returns into that file. If
+  nothing supplies a value, ask the user for it.
+- Never leave a step that needs data it does not name, such as `Fill in the
+  form with the customer's details`. With an authoring model configured the
+  step is not handed back to you: the model makes up values, and the
+  assertions that expect yours then fail.
+- A quoted target is never resolved: `Click "${NAME}"` looks for that literal
+  text. Put variables in what is typed and in what an assertion expects.
+- Values files are for business data. Secrets stay in `flowproof config`.
+
 ## Read results; don't retry blindly
 
 - **A failing run is a result, not an error.** `passed: false` comes with a

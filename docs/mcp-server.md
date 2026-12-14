@@ -29,8 +29,9 @@ folder you have trusted (`gemini trust`).
 It also writes the `flowproof-flows` skill to
 `.claude/skills/flowproof-flows/SKILL.md` and
 `.agents/skills/flowproof-flows/SKILL.md`. The skill tells the agent which tool
-to call, how to read a failing run, and to ask you before it applies a repair
-or lets a flow run a command of its own. Like the config entry, an edited copy
+to call, how to write a flow that enters data (named as `${VAR}`, with the
+values in a file passed as `vars`), how to read a failing run, and to ask you
+before it applies a repair or lets a flow run a command of its own. Like the config entry, an edited copy
 is replaced only with `--force`.
 
 For another client, `flowproof mcp install --print` prints the entry to copy.
