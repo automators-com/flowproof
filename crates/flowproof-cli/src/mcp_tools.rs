@@ -69,7 +69,9 @@ pub(crate) fn list() -> Value {
             they fall back to deterministic grammar. A step that cannot be authored comes back \
             with `needs_clarification`: what was ambiguous and what the screen offered. That is \
             a result, not an error: reword that step in the .flow.yaml and record again, or ask \
-            the person for missing business data rather than guessing it.",
+            the person for missing business data rather than guessing it. With a model set, a \
+            step that needs data it does not name is not handed back: the model makes values \
+            up. Write such a step with `${VAR}` and pass the values as `vars`.",
         "inputSchema": schema(json!({
             "spec": spec, "vars": vars, "var": var, "headed": headed, "allow_exec": allow_exec,
             "author": author,
