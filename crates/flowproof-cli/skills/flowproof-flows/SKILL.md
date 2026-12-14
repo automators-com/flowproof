@@ -58,8 +58,10 @@ FIRST_NAME: "Ada"
   form with the customer's details`. With an authoring model configured the
   step is not handed back to you: the model makes up values, and the
   assertions that expect yours then fail.
-- A quoted target is never resolved: `Click "${NAME}"` looks for that literal
-  text. Put variables in what is typed and in what an assertion expects.
+- Quote a field's label as usual, but keep variables out of the quotes: a
+  variable inside a quoted target is not replaced, so `Click "${NAME}"` looks
+  for that literal text. Put variables in what is typed and in what an
+  assertion expects.
 - Values files are for business data. Secrets stay in `flowproof config`.
 
 ## Read results; don't retry blindly
