@@ -9,6 +9,11 @@
 //! browser stays. The session file is how the next run, and whoever closes
 //! it, finds it again: the DevTools address, the process, the profile.
 //!
+//! Keeping a browser and showing it are separate choices. A kept browser is
+//! visible unless the run asked for `--headless`, and it stays the way it was
+//! started: a window cannot be given to, or taken from, a running Chromium,
+//! so a run that attaches carries on in whichever kind the first run started.
+//!
 //! The DevTools address is full control of a logged-in browser, so it is
 //! bound to 127.0.0.1 and the session file is created private (0600 on unix)
 //! and refused when it is not.
@@ -42,6 +47,11 @@ pub struct KeptSession {
     pub profile_dir: PathBuf,
     /// Unix seconds.
     pub created: u64,
+    /// Started with no window (`run --headless --leave-open`). Left out of
+    /// the file when false, so a visible session reads and writes exactly as
+    /// it did before this field existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub headless: bool,
 }
 
 impl KeptSession {
@@ -66,9 +76,9 @@ impl KeptSession {
     }
 }
 
-/// Start a visible Chromium that outlives this process and wait until its
-/// DevTools endpoint is up.
-pub fn spawn(chrome: &Path) -> Result<KeptSession, String> {
+/// Start a Chromium that outlives this process and wait until its DevTools
+/// endpoint is up: visible, or with no window when `headless`.
+pub fn spawn(chrome: &Path, headless: bool) -> Result<KeptSession, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -84,7 +94,13 @@ pub fn spawn(chrome: &Path) -> Result<KeptSession, String> {
         .arg("--no-default-browser-check")
         .arg("--remote-debugging-address=127.0.0.1")
         .arg("--remote-debugging-port=0")
-        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg(format!("--user-data-dir={}", profile_dir.display()));
+    // The same flag the launcher passes for an ordinary headless run, so a
+    // kept headless page is laid out like any other headless page.
+    if headless {
+        command.arg("--headless");
+    }
+    command
         .arg("about:blank")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -126,10 +142,14 @@ pub fn spawn(chrome: &Path) -> Result<KeptSession, String> {
         }
         if let Ok(Some(status)) = child.try_wait() {
             let _ = std::fs::remove_dir_all(&profile_dir);
-            return Err(format!(
-                "the browser exited during startup ({status}); a host with no desktop \
-                 session cannot show one"
-            ));
+            return Err(if headless {
+                format!("the browser exited during startup ({status})")
+            } else {
+                format!(
+                    "the browser exited during startup ({status}); a host with no desktop \
+                     session cannot show one - add --headless to keep it without a window"
+                )
+            });
         }
         if started.elapsed() > STARTUP_TIMEOUT {
             stop(child.id());
@@ -144,6 +164,7 @@ pub fn spawn(chrome: &Path) -> Result<KeptSession, String> {
         ws_url,
         profile_dir,
         created: now.as_secs(),
+        headless,
     })
 }
 
@@ -313,6 +334,7 @@ mod tests {
             ws_url: "ws://127.0.0.1:9333/devtools/browser/abc".into(),
             profile_dir: std::env::temp_dir().join(format!("{PROFILE_PREFIX}test")),
             created: 1_793_836_800,
+            headless: false,
         }
     }
 
@@ -339,6 +361,24 @@ mod tests {
         }
         // Writing again replaces it.
         write(&path, &session()).expect("rewrites");
+    }
+
+    #[test]
+    fn a_session_remembers_whether_its_browser_has_a_window() {
+        let path = temp_file("headless");
+        let hidden = KeptSession {
+            headless: true,
+            ..session()
+        };
+        write(&path, &hidden).expect("writes");
+        assert!(read(&path).expect("reads").headless);
+
+        // A visible session's file has no `headless` key, as before the key
+        // existed, and a file without one is a visible session.
+        write(&path, &session()).expect("rewrites");
+        let text = std::fs::read_to_string(&path).expect("reads text");
+        assert!(!text.contains("headless"), "{text}");
+        assert!(!read(&path).expect("reads").headless);
     }
 
     #[cfg(unix)]

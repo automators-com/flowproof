@@ -496,12 +496,16 @@ enum Command {
         /// Web flows: leave the browser open when the run ends, recorded in
         /// this private session file, so a later `--attach` can carry on in
         /// it. Close it with `flowproof session close <FILE>`. One flow only.
-        #[arg(long, value_name = "FILE", conflicts_with_all = ["keep_open", "headless", "attach"])]
+        /// The browser is shown unless `--headless` is given, and stays
+        /// that way for every run that attaches to it.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["keep_open", "attach"])]
         leave_open: Option<PathBuf>,
         /// Web flows: run in the browser an earlier `--leave-open` left open,
         /// from the page it is on, instead of launching one and opening the
-        /// flow's `url:`. The browser stays open afterwards.
-        #[arg(long, value_name = "FILE", conflicts_with_all = ["keep_open", "headless"])]
+        /// flow's `url:`. The browser stays open afterwards, shown or
+        /// hidden as `--leave-open` started it: `--headed` and `--headless`
+        /// change nothing here.
+        #[arg(long, value_name = "FILE", conflicts_with = "keep_open")]
         attach: Option<PathBuf>,
         #[command(flatten)]
         recovery: suite_checkpoint::RecoveryArgs,
@@ -4979,9 +4983,13 @@ where
                 } else {
                     MissingTrace::Skip
                 };
-                // A kept browser is for a person to carry on in: always shown.
+                // A kept browser is shown unless the run says `--headless`:
+                // keeping it and showing it are separate choices, and a
+                // caller that wants it hidden (a desktop app with its
+                // browser turned off) says so. An attached run's browser is
+                // as `--leave-open` started it, whatever is resolved here.
                 let kept = leave_open.is_some() || attach.is_some();
-                with_headed_mode(resolve_headed(headed || kept, headless, false), || {
+                with_headed_mode(resolve_headed(headed, headless, kept), || {
                     with_kept_browser(leave_open.as_deref(), attach.as_deref(), || {
                     with_keep_browser_open(keep_open, || {
                         cmd_run(
@@ -6188,6 +6196,45 @@ mod tests {
             Some(value) => std::env::set_var(KEY, value),
             None => std::env::remove_var(KEY),
         }
+    }
+
+    /// Keeping a browser and showing it are separate: `--leave-open` and
+    /// `--attach` take `--headless`, which used to be refused.
+    #[test]
+    fn a_kept_browser_can_be_headless() {
+        for kept in ["--leave-open", "--attach"] {
+            for visibility in ["--headless", "--headed"] {
+                assert!(
+                    Cli::try_parse_from([
+                        "flowproof",
+                        "run",
+                        "shop.flow.yaml",
+                        kept,
+                        "shop.session.json",
+                        visibility,
+                    ])
+                    .is_ok(),
+                    "{kept} must accept {visibility}"
+                );
+            }
+        }
+    }
+
+    /// With no flag a kept browser is shown, as it always was; `--headless`
+    /// hides it.
+    #[test]
+    fn a_kept_browser_is_shown_unless_headless_is_asked_for() {
+        // Neither answer depends on an ambient FLOWPROOF_HEADED, so this
+        // leaves the environment alone.
+        let kept = true;
+        assert!(
+            resolve_headed(false, false, kept),
+            "a kept browser's default is shown"
+        );
+        assert!(
+            !resolve_headed(false, true, kept),
+            "--headless must hide a kept browser"
+        );
     }
 
     #[test]

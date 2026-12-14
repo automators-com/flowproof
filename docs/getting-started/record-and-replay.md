@@ -206,8 +206,8 @@ flowproof run shop.flow.yaml --from 5 --until 5 --attach shop.session.json
 flowproof session close shop.session.json
 ```
 
-`--leave-open <FILE>` starts a visible browser that outlives the run and
-records it in `<FILE>`: its DevTools address (bound to 127.0.0.1), its process
+`--leave-open <FILE>` starts a browser that outlives the run and records it
+in `<FILE>`: its DevTools address (bound to 127.0.0.1), its process
 and its profile directory. The file is created private (`chmod 600`) and
 refused otherwise, because the address is full control of a signed-in
 browser; keep it out of version control. `--attach <FILE>` connects to that
@@ -217,9 +217,13 @@ closed, `--attach` says so and stops. `flowproof session close <FILE>` closes
 the browser and removes its profile and the file; with nothing to close it
 does nothing.
 
-Both flags take one web flow (not a suite or a multi-surface flow), show the
-browser, and cannot be combined with `--retries`, `--keep-open` or
-`--headless`. A flow with `browser.args` cannot keep its browser, since those
+The kept browser is shown unless you add `--headless` to the `--leave-open`
+run, which keeps it with no window: the later runs still carry on in it, and
+nothing appears on screen. It stays shown or hidden for as long as it is
+open, so `--headed` and `--headless` change nothing on an `--attach` run.
+
+Both flags take one web flow (not a suite or a multi-surface flow) and cannot
+be combined with `--retries` or `--keep-open`. A flow with `browser.args` cannot keep its browser, since those
 flags only apply to a browser flowproof launches itself. Other apps are left
 as they are: SAP GUI and attached windows already stay open after every run.
 

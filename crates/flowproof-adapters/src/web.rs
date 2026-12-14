@@ -1862,6 +1862,10 @@ pub struct WebAppDriver {
     /// already where that run stopped, so `launch` neither navigates nor
     /// stages a session.
     attached: bool,
+    /// Whether a kept browser has a window, fixed when it was started and
+    /// read from its session. `None` for a browser this driver launched,
+    /// which follows `FLOWPROOF_HEADED`.
+    kept_headed: Option<bool>,
 }
 
 /// Shared state between the driver and the flow-wide dialog listener.
@@ -2073,6 +2077,7 @@ impl WebAppDriver {
                 observed_collections: Vec::new(),
                 kept: false,
                 attached: false,
+                kept_headed: None,
             });
         }
         let browser = shared_browser()?;
@@ -2097,6 +2102,7 @@ impl WebAppDriver {
             observed_collections: Vec::new(),
             kept: false,
             attached: false,
+            kept_headed: None,
         })
     }
 
@@ -2123,7 +2129,11 @@ impl WebAppDriver {
                     path.display()
                 )));
             }
-            let session = kept_browser::spawn(&find_browser()?).map_err(AdapterError::Web)?;
+            // Kept and shown are separate choices: `--leave-open` keeps the
+            // browser, `FLOWPROOF_HEADED` (the CLI's resolved --headed /
+            // --headless) decides whether it has a window.
+            let session = kept_browser::spawn(&find_browser()?, !headed_requested())
+                .map_err(AdapterError::Web)?;
             if let Err(e) = kept_browser::write(path, &session) {
                 kept_browser::discard(&session);
                 return Err(AdapterError::Web(e));
@@ -2150,6 +2160,7 @@ impl WebAppDriver {
             observed_collections: Vec::new(),
             kept: true,
             attached: attach,
+            kept_headed: Some(!session.headless),
         })
     }
 
@@ -3864,7 +3875,9 @@ impl AppDriver for WebAppDriver {
         // present the privately-owned headed window at the desktop's normal
         // maximized size. Device emulation below still pins the page viewport
         // when the spec requests one.
-        present_headed_window(tab.as_ref(), headed_requested())?;
+        // A kept browser is as it was started, whatever this run asked for.
+        let headed = self.kept_headed.unwrap_or_else(headed_requested);
+        present_headed_window(tab.as_ref(), headed)?;
         // Viewport/UA emulation BEFORE navigation, so the app boots into
         // the emulated device (responsive breakpoints, UA sniffing). NOT
         // best-effort: a flow recorded mobile must never run desktop.
