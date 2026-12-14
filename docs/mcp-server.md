@@ -136,8 +136,10 @@ from the npm package.
 never secrets), `from`, `until`, `retries`, `headed` (headless otherwise,
 whatever `FLOWPROOF_HEADED` says) and `cwd`, the folder to run in for this
 call only. Every result echoes the `cwd` it used. A failing flow is a result
-with `passed: false` and its report; only an engine error, such as a spec that
-does not parse, is marked as an error.
+with `passed: false` and its report, and so is a suite in which a flow could
+not run, such as one whose variable is not set: each flow's entry says what
+happened to it. Only an engine error, such as a spec that does not parse, is
+marked as an error.
 
 **`flowproof_record`** performs a flow once against the live app and writes its
 trace, as `flowproof record --json` does, so it does whatever the flow does: use

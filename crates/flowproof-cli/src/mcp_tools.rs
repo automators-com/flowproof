@@ -566,10 +566,17 @@ fn lift_single_flow(json: Value) -> (Value, Map<String, Value>) {
     }
 }
 
-/// Exit 0 and 1 with a report are a pass and a fail (`run`, `audit`).
+/// Exit 0 and 1 with a report are a pass and a fail (`run`, `audit`). A
+/// suite in which a flow could not run (a variable that is not set, say)
+/// exits 2 and still prints its summary: that is a result too, because the
+/// summary says which flows ran and why the others did not. A refusal to
+/// run a suite's command stays an error, so it keeps its `consent` note.
 fn report_result(mut result: Value, outcome: Outcome) -> Value {
+    let refused = outcome.stderr.contains("without consent");
     match (outcome.code, outcome.json) {
-        (Some(code @ (0 | 1)), Some(report)) => {
+        (Some(code), Some(report))
+            if matches!(code, 0 | 1) || (code == 2 && !refused && is_suite_summary(&report)) =>
+        {
             result["exit_code"] = json!(code);
             result["passed"] = json!(code == 0);
             let (report, beside) = lift_single_flow(report);
@@ -583,6 +590,11 @@ fn report_result(mut result: Value, outcome: Outcome) -> Value {
         }
         (code, report) => engine_error(result, code, report, outcome.stderr),
     }
+}
+
+/// A suite run's `run --json`: one entry per flow under `flows`.
+fn is_suite_summary(json: &Value) -> bool {
+    json.get("flows").is_some_and(Value::is_array)
 }
 
 /// Exit 0 is a trace written (or a flow skipped by its gate), or for `heal`
@@ -735,6 +747,44 @@ mod tests {
         assert_eq!(lift_single_flow(suite.clone()), (suite, Map::new()));
         let audit = json!({ "suite": "flows", "checks": [] });
         assert_eq!(lift_single_flow(audit.clone()), (audit, Map::new()));
+    }
+
+    #[test]
+    fn a_suite_with_a_flow_that_could_not_run_is_still_a_result() {
+        let outcome = |json| Outcome {
+            code: Some(2),
+            json,
+            stderr: "wrote run record -> .flowproof/runs/r/report.json".into(),
+        };
+        let summary = json!({
+            "passed": false,
+            "flows": [
+                { "name": "login", "passed": true },
+                { "name": "api", "passed": false },
+            ],
+        });
+        let result = report_result(json!({}), outcome(Some(summary.clone())));
+        assert_eq!(result["isError"], false, "{result}");
+        let structured = &result["structuredContent"];
+        assert_eq!(structured["passed"], false);
+        assert_eq!(structured["exit_code"], 2);
+        assert_eq!(structured["report"], summary);
+        assert!(structured.get("error").is_none(), "{structured}");
+
+        // Exit 2 with anything else is still the engine failing.
+        for json in [None, Some(json!({ "error": "spec does not parse" }))] {
+            let result = report_result(json!({}), outcome(json));
+            assert_eq!(result["isError"], true, "{result}");
+        }
+        // So is a suite whose command was refused: the consent note rides on the error.
+        let refused = Outcome {
+            code: Some(2),
+            json: Some(summary),
+            stderr: "refusing to run the suite's before_each command without consent.".into(),
+        };
+        let result = report_result(json!({}), refused);
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(result["structuredContent"]["consent"].is_string());
     }
 
     #[test]
