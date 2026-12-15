@@ -4,7 +4,7 @@ All notable changes to flowproof are recorded here. Versions follow the
 workspace version (Rust crates, the Python wheel, and the npm package move
 together).
 
-## Unreleased
+## 0.30.0
 
 - **A repair report no longer outlives the recording it is about.**
   `<flow>.repair.json` was written whenever repair ran and never removed, so
@@ -24,6 +24,36 @@ together).
   again, the note is kept with the rest. The note is sent to your model
   backend and written to `<flow>.checkpoint.json`, so leave out secrets.
   `flowproof_record` takes it as `note`.
+- **`flowproof_run` returns a suite's report when a flow in it could not run.**
+  A suite in which one flow errors, for example on a variable that is not set,
+  exits 2, and the MCP server treated every exit 2 as the engine breaking. The
+  call came back marked as an error whose text was the last line of progress
+  output, with the suite's summary tucked under `result`, so an agent was told
+  the run broke and not why, although the summary named each flow and its
+  reason. The summary now comes back as an ordinary result: `passed: false`,
+  the flows under `report`, and `exit_code: 2` to tell it from a suite whose
+  flows all ran. A run that prints no suite summary is still an error (#945).
+- **The flows skill now says how to write a flow that enters data.** The
+  `flowproof-flows` skill told a coding agent which tool to call but not how to
+  give a flow its data. An agent that had fetched test data from another tool
+  could write a step such as "Fill in the form with the customer's details",
+  and with an authoring model configured the recording filled the form with
+  values the model made up, then failed on the assertions that expected the
+  real ones (#943). The skill, the server's instructions and the
+  `flowproof_record` description now say to name data as `${VAR}`, put the
+  values in a file and pass it as `vars`. A project that already has the skill
+  keeps its old copy until `flowproof mcp install --force` is run there.
+- **A kept browser can now be headless.** `run --leave-open` and `run --attach`
+  refused `--headless`, and a run with either always showed the browser, so
+  keeping a browser between runs and showing it were one choice. A caller that
+  wanted to run part of a web flow from a later step with nothing on screen
+  could not: the desktop app, with its browser turned off, still opened a
+  window on every replay. `run --headless --leave-open <file>` now starts the
+  kept browser with no window, and `--attach` carries on in it. With no flag a
+  kept browser is shown, as before. It stays shown or hidden for as long as it
+  is open, so `--headed` and `--headless` change nothing on an `--attach` run;
+  the session file records which it is. `--keep-open`, which waits for you to
+  close the window, still needs one and still refuses `--headless`.
 
 ## 0.29.0
 
