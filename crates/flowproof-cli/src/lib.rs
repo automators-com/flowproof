@@ -404,6 +404,14 @@ enum Command {
         /// records from the start.
         #[arg(long, conflicts_with = "reuse")]
         resume: bool,
+        /// With `--resume`, after a recording stopped at a step: what the
+        /// model missed there, in your own words ("the success message is the
+        /// green banner at the top"). It is given to the model, with what was
+        /// already tried, when that step is worked on again. It steers how
+        /// the step is found or checked; it never changes what a check
+        /// expects. Sent to the model backend, so leave out secrets.
+        #[arg(long, requires = "resume", value_parser = note_arg)]
+        note: Option<String>,
         /// Replay the trace once, immediately, and refuse the recording if it
         /// cannot reproduce itself. PERFORMS THE FLOW A SECOND TIME against
         /// the live app, repeating whatever it does - orders, e-mails,
@@ -1064,6 +1072,7 @@ struct RecordOptions {
     author: AuthorArg,
     reuse: bool,
     resume: bool,
+    note: Option<String>,
     verify: bool,
     recording: flowproof_driver::RecordingOptions,
     no_repair: bool,
@@ -1109,6 +1118,7 @@ fn cmd_record(spec_path: &Path, options: RecordOptions) -> Result<u8, String> {
         author,
         reuse,
         resume,
+        note,
         verify,
         recording,
         no_repair,
@@ -1198,6 +1208,25 @@ fn cmd_record(spec_path: &Path, options: RecordOptions) -> Result<u8, String> {
         return Ok(EXIT_PASS);
     }
 
+    // What the last recording left about the step it stopped at. A note
+    // without one has no step to go to, so it is refused rather than dropped.
+    let earlier = if resume { stuck_step(&out) } else { None };
+    if note.is_some() && earlier.is_none() {
+        return setup_failure_result(
+            "--note is for a recording that stopped at a step: nothing is remembered about \
+             one for this flow. Record with --resume first, then pass the note"
+                .to_string(),
+            json,
+        );
+    }
+    let guidance = earlier
+        .as_ref()
+        .map(|stuck| stuck.guidance(note.as_deref()));
+    let remember = |err: &flowproof_agent::LocatedRecordError,
+                    report: Option<&flowproof_agent::RepairReport>| {
+        stuck_after(earlier.as_ref(), note.as_deref(), err, report)
+    };
+
     recording_progress("Preparing recording");
     let mut driver = match record_driver(&spec) {
         Ok(driver) => driver,
@@ -1225,13 +1254,14 @@ fn cmd_record(spec_path: &Path, options: RecordOptions) -> Result<u8, String> {
         (None, None)
     };
     recording_progress("Recording steps");
-    let result = flowproof_agent::record_located(
+    let result = flowproof_agent::record_located_guided(
         &spec,
         &mut driver,
         &out,
         author.into(),
         old_steps.as_deref(),
         recording,
+        guidance.as_ref(),
     );
     let summary = match result {
         Ok(summary) => summary,
@@ -1251,6 +1281,7 @@ fn cmd_record(spec_path: &Path, options: RecordOptions) -> Result<u8, String> {
                     recording,
                     err,
                     &mut budget,
+                    guidance.as_ref(),
                 ) {
                     RepairLoopOutcome::Passed { summary, report } => {
                         write_repair_report(&out, &report)?;
@@ -1260,17 +1291,17 @@ fn cmd_record(spec_path: &Path, options: RecordOptions) -> Result<u8, String> {
                         summary
                     }
                     RepairLoopOutcome::NotRepaired(err) => {
-                        keep_checkpoint(&out, &spec, &err);
+                        keep_checkpoint(&out, &spec, &err, remember(&err, None));
                         return record_failure_result(&err, json);
                     }
                     RepairLoopOutcome::GaveUp(err, report) => {
                         write_repair_report(&out, &report)?;
-                        keep_checkpoint(&out, &spec, &err);
+                        keep_checkpoint(&out, &spec, &err, remember(&err, Some(&report)));
                         return emit_repair_failure(&err, &report, json);
                     }
                 }
             } else {
-                keep_checkpoint(&out, &spec, &err);
+                keep_checkpoint(&out, &spec, &err, remember(&err, None));
                 return record_failure_result(&err, json);
             }
         }
@@ -1491,6 +1522,12 @@ fn next_run(
 /// start, and the model hears that on the next attempt. Only a problem no run
 /// can change ends it sooner: a setup error, or a flow file that cannot be
 /// read, written or loaded.
+///
+/// `guidance` is what an earlier recording left about the step it stopped
+/// at: the model hears those attempts as ones that did not help, is given
+/// the person's note when the failure is at that step, and every run of the
+/// loop authors that step with both.
+#[allow(clippy::too_many_arguments)] // one call site; a struct would only rename the list
 fn run_repair_loop(
     spec_path: &Path,
     values: &ValuesArgs,
@@ -1499,6 +1536,7 @@ fn run_repair_loop(
     recording: flowproof_driver::RecordingOptions,
     first_err: flowproof_agent::LocatedRecordError,
     budget: &mut RepairBudget,
+    guidance: Option<&flowproof_agent::StepGuidance>,
 ) -> RepairLoopOutcome {
     if first_err.error.is_setup_error() {
         return RepairLoopOutcome::NotRepaired(first_err);
@@ -1508,7 +1546,13 @@ fn run_repair_loop(
     };
     let mut attempts = Vec::new();
     let mut err = first_err;
-    let mut previous_rationales: Vec<String> = Vec::new();
+    // A failure at the step the last recording stopped at starts from what
+    // was already tried there, so the model does not propose it again.
+    let first_intent = flowproof_agent::diagnose(&err.error).failing_intent;
+    let mut previous_rationales: Vec<String> = guidance
+        .filter(|g| first_intent.as_deref() == Some(g.intent.as_str()))
+        .map(|g| g.earlier.clone())
+        .unwrap_or_default();
     // Every version of the flow file this loop has run, parsed so a change
     // that only reformats the file still counts as the same version.
     let mut tried: Vec<serde_yaml::Value> = Vec::new();
@@ -1553,8 +1597,12 @@ fn run_repair_loop(
                     _ => passed_intents(&err.completed),
                 };
                 retry_line(attempt, max, "Asking AI for a fix");
-                let answer = flowproof_agent::propose_patch(
+                let mut guided = flowproof_agent::Guided::new(
                     &mut client,
+                    guidance.and_then(|g| g.for_repair(failing_intent)),
+                );
+                let answer = flowproof_agent::propose_patch(
+                    &mut guided,
                     &raw,
                     &ctx,
                     &completed_steps,
@@ -1655,13 +1703,14 @@ fn run_repair_loop(
                 )
             }
         };
-        match flowproof_agent::record_located(
+        match flowproof_agent::record_located_guided(
             &rerun_spec,
             &mut driver,
             out,
             author.into(),
             passed.as_deref(),
             recording,
+            guidance,
         ) {
             Ok(summary) => {
                 return RepairLoopOutcome::Passed {
@@ -1748,22 +1797,182 @@ struct Checkpoint {
     /// line numbered it.
     failed_at: Option<usize>,
     steps: Vec<flowproof_trace::Step>,
+    /// What is remembered about the step the recording stopped at. Absent
+    /// in a checkpoint written before this existed, and when the failure was
+    /// not at a step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stuck: Option<Stuck>,
 }
 
-/// Leave a failed recording's passed steps for `record --resume`, or clear a
-/// stale checkpoint when there are none. A flow that asserts
+/// The step a recording stopped at and what has been tried and said about
+/// it since, across every recording that stopped there: the next `record
+/// --resume` hands it to the model, so that step is not worked on as if
+/// nobody had seen it before.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Stuck {
+    /// The step's wording in the flow file.
+    intent: String,
+    /// Oldest first.
+    history: Vec<Turn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Turn {
+    who: Who,
+    text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Who {
+    /// What the engine or the model tried, and how it ended.
+    Ai,
+    /// A `--note` from the person recording.
+    Person,
+}
+
+/// The most turns a checkpoint keeps for one step; the latest are kept.
+const MAX_TURNS: usize = 24;
+/// The most characters of one turn: an error can quote a whole screen.
+const MAX_TURN_CHARS: usize = 600;
+/// The most characters `--note` takes.
+const MAX_NOTE_CHARS: usize = 2000;
+
+/// `--note`: trimmed, not empty, and short enough to be a note.
+fn note_arg(raw: &str) -> Result<String, String> {
+    let note = raw.trim();
+    if note.is_empty() {
+        return Err("the note is empty".to_string());
+    }
+    if note.chars().count() > MAX_NOTE_CHARS {
+        return Err(format!(
+            "the note is longer than {MAX_NOTE_CHARS} characters"
+        ));
+    }
+    Ok(note.to_string())
+}
+
+impl Turn {
+    /// One line, bounded, so neither the checkpoint nor a prompt built from
+    /// it grows with what an error happened to quote.
+    fn new(who: Who, text: &str) -> Self {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = if line.chars().count() > MAX_TURN_CHARS {
+            let cut: String = line.chars().take(MAX_TURN_CHARS).collect();
+            format!("{cut}…")
+        } else {
+            line
+        };
+        Self { who, text }
+    }
+}
+
+impl Stuck {
+    /// What the model is given when this step is authored again, with the
+    /// note the person passed to this run, if any.
+    fn guidance(&self, note: Option<&str>) -> flowproof_agent::StepGuidance {
+        flowproof_agent::StepGuidance {
+            intent: self.intent.clone(),
+            earlier: self
+                .history
+                .iter()
+                .map(|turn| match turn.who {
+                    Who::Ai => turn.text.clone(),
+                    Who::Person => format!("The person recording said: \"{}\"", turn.text),
+                })
+                .collect(),
+            note: note.map(str::to_string),
+        }
+    }
+}
+
+/// What to remember about the step a recording just stopped at. History
+/// carries over only while it is the same step: `earlier` and the `note`
+/// given to this run are about that step and no other. `report` is the
+/// repair loop's, when it ran. `None` when the failure is not at a step.
+fn stuck_after(
+    earlier: Option<&Stuck>,
+    note: Option<&str>,
+    err: &flowproof_agent::LocatedRecordError,
+    report: Option<&flowproof_agent::RepairReport>,
+) -> Option<Stuck> {
+    let intent = err.at.step.as_ref()?.intent.clone();
+    let mut history = match earlier {
+        Some(stuck) if stuck.intent == intent => {
+            let mut history = stuck.history.clone();
+            if let Some(note) = note {
+                history.push(Turn::new(Who::Person, note));
+            }
+            history
+        }
+        _ => Vec::new(),
+    };
+    // Repair attempts on this step, each with what the model answered. The
+    // first one holds the failure repair started from.
+    let attempts: Vec<&flowproof_agent::RepairAttempt> = report
+        .map(|report| {
+            report
+                .attempts
+                .iter()
+                .filter(|a| a.failing_intent.as_deref() == Some(intent.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let stopped = attempts
+        .first()
+        .map_or_else(|| err.error.to_string(), |a| a.error_detail.clone());
+    history.push(Turn::new(
+        Who::Ai,
+        &format!("Stopped at this step: {stopped}"),
+    ));
+    for attempt in attempts {
+        let Some(rationale) = &attempt.rationale else {
+            continue;
+        };
+        let answer = without_full_stop(rationale);
+        history.push(Turn::new(
+            Who::Ai,
+            &if attempt.applied {
+                format!("Changed the step and ran the flow again, and it stopped again: {answer}.")
+            } else {
+                format!("{answer}. Ran the flow again without changing it, and it stopped again.")
+            },
+        ));
+    }
+    let from = history.len().saturating_sub(MAX_TURNS);
+    Some(Stuck {
+        intent,
+        history: history.split_off(from),
+    })
+}
+
+/// What the last recording remembered about the step it stopped at.
+fn stuck_step(out: &Path) -> Option<Stuck> {
+    let raw = std::fs::read_to_string(checkpoint_path(out)).ok()?;
+    serde_json::from_str::<Checkpoint>(&raw).ok()?.stuck
+}
+
+/// Leave a failed recording's passed steps for `record --resume`, with what
+/// is remembered about the step it stopped at (`stuck`), or clear a stale
+/// checkpoint when there is neither. A flow that asserts
 /// `assert_no_secret_leak` gets none: its trace is only written once the
 /// whole run's leak scan has passed, and a checkpoint written before it
 /// would store what that scan exists to refuse. Best-effort - a checkpoint
 /// that cannot be written costs a resume, not the failure report.
-fn keep_checkpoint(out: &Path, spec: &FlowSpec, err: &flowproof_agent::LocatedRecordError) {
-    if err.completed.is_empty() || !spec.secret_leak_assertions().is_empty() {
+fn keep_checkpoint(
+    out: &Path,
+    spec: &FlowSpec,
+    err: &flowproof_agent::LocatedRecordError,
+    stuck: Option<Stuck>,
+) {
+    if (err.completed.is_empty() && stuck.is_none()) || !spec.secret_leak_assertions().is_empty() {
         discard_checkpoint(out);
         return;
     }
     let checkpoint = Checkpoint {
         failed_at: err.at.step.as_ref().map(|step| step.number),
         steps: err.completed.clone(),
+        stuck,
     };
     let path = checkpoint_path(out);
     let written = serde_json::to_string_pretty(&checkpoint)
@@ -4897,6 +5106,7 @@ where
             author,
             reuse,
             resume,
+            note,
             verify,
             keep_open,
             headed,
@@ -4926,6 +5136,7 @@ where
                         author,
                         reuse,
                         resume,
+                        note,
                         verify,
                         recording: recording_options(recording_detail, video, highlight_cursor),
                         no_repair,
@@ -5887,6 +6098,7 @@ mod tests {
                 checkpoint_step("s0001", "Type Ada into the name field"),
                 checkpoint_step("s0002", "Press the greet button"),
             ]),
+            None,
         );
         let (steps, from) = resume_steps(&out).expect("the checkpoint resumes");
         assert_eq!(from, "checkpoint");
@@ -5898,13 +6110,14 @@ mod tests {
         assert_eq!(saved.failed_at, Some(3));
 
         // Nothing passed this time: the old checkpoint is stale, not kept.
-        keep_checkpoint(&out, &spec, &failure_after(Vec::new()));
+        keep_checkpoint(&out, &spec, &failure_after(Vec::new()), None);
         assert!(!checkpoint_path(&out).exists());
 
         keep_checkpoint(
             &out,
             &spec,
             &failure_after(vec![checkpoint_step("s0001", "x")]),
+            None,
         );
         discard_checkpoint(&out);
         assert!(
@@ -5929,12 +6142,192 @@ mod tests {
             &out,
             &spec,
             &failure_after(vec![checkpoint_step("s0001", "Sign in")]),
+            None,
         );
         assert!(
             !checkpoint_path(&out).exists(),
             "its trace waits for the leak scan, so a checkpoint must too"
         );
+        // What is remembered about the stuck step quotes the same screens.
+        let failure = failure_after(vec![checkpoint_step("s0001", "Sign in")]);
+        let stuck = stuck_after(None, None, &failure, None);
+        assert!(stuck.is_some());
+        keep_checkpoint(&out, &spec, &failure, stuck);
+        assert!(!checkpoint_path(&out).exists());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn repair_attempt(
+        intent: &str,
+        rationale: &str,
+        applied: bool,
+    ) -> flowproof_agent::RepairAttempt {
+        flowproof_agent::RepairAttempt {
+            attempt: 1,
+            category: "missing-target".into(),
+            failing_intent: Some(intent.into()),
+            error_detail: "no element matched id:reset-button".into(),
+            rationale: Some(rationale.into()),
+            applied,
+        }
+    }
+
+    /// What a stuck step's history is made of: how the recording stopped,
+    /// what repair answered, and on a later run the person's note, in the
+    /// order they happened.
+    #[test]
+    fn a_stuck_step_remembers_what_was_tried_and_what_the_person_said() {
+        let failure = failure_after(vec![checkpoint_step("s0001", "Sign in")]);
+        let report = flowproof_agent::RepairReport {
+            attempts: vec![
+                repair_attempt("Click reset", "The button is named Clear.", true),
+                repair_attempt("Click reset", "AI proposed no change", false),
+                repair_attempt("Another step", "Not about this step.", true),
+            ],
+            outcome: flowproof_agent::RepairOutcome::BudgetExhausted {
+                last_error: "x".into(),
+            },
+        };
+        let first = stuck_after(None, None, &failure, Some(&report)).expect("failed at a step");
+        assert_eq!(first.intent, "Click reset");
+        let texts: Vec<&str> = first.history.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Stopped at this step: no element matched id:reset-button",
+                "Changed the step and ran the flow again, and it stopped again: The button is named Clear.",
+                "AI proposed no change. Ran the flow again without changing it, and it stopped again.",
+            ]
+        );
+        assert!(first.history.iter().all(|t| t.who == Who::Ai));
+
+        // The next run was given a note and stopped at the same step.
+        let second = stuck_after(
+            Some(&first),
+            Some("It is in the More menu."),
+            &failure,
+            None,
+        )
+        .expect("failed at a step");
+        assert_eq!(second.history.len(), 5);
+        assert_eq!(second.history[3].who, Who::Person);
+        assert_eq!(second.history[3].text, "It is in the More menu.");
+        assert!(second.history[4].text.starts_with("Stopped at this step: "));
+
+        // The model hears the person's earlier words as theirs.
+        let guidance = second.guidance(Some("Open More first."));
+        assert_eq!(guidance.intent, "Click reset");
+        assert_eq!(
+            guidance.earlier[3],
+            "The person recording said: \"It is in the More menu.\""
+        );
+        assert_eq!(guidance.note.as_deref(), Some("Open More first."));
+    }
+
+    #[test]
+    fn a_recording_that_stops_at_another_step_starts_its_history_again() {
+        let earlier = Stuck {
+            intent: "Sign in".into(),
+            history: vec![Turn::new(
+                Who::Ai,
+                "Stopped at this step: no Sign in button",
+            )],
+        };
+        let failure = failure_after(Vec::new());
+        let stuck = stuck_after(Some(&earlier), Some("a note about Sign in"), &failure, None)
+            .expect("failed at a step");
+        assert_eq!(stuck.intent, "Click reset");
+        assert_eq!(
+            stuck.history.len(),
+            1,
+            "neither the old history nor its note"
+        );
+        assert_eq!(stuck.history[0].who, Who::Ai);
+    }
+
+    #[test]
+    fn a_failure_that_is_not_at_a_step_remembers_nothing() {
+        let mut failure = failure_after(Vec::new());
+        failure.at.step = None;
+        assert!(stuck_after(None, None, &failure, None).is_none());
+    }
+
+    #[test]
+    fn a_turn_is_one_bounded_line() {
+        let turn = Turn::new(
+            Who::Ai,
+            &format!("first line\n  second {}", "x".repeat(900)),
+        );
+        assert!(turn.text.starts_with("first line second xxx"));
+        assert_eq!(turn.text.chars().count(), MAX_TURN_CHARS + 1);
+        assert!(turn.text.ends_with('…'));
+        let long = Stuck {
+            intent: "Click reset".into(),
+            history: (0..40)
+                .map(|n| Turn::new(Who::Ai, &format!("turn {n}")))
+                .collect(),
+        };
+        let kept = stuck_after(Some(&long), None, &failure_after(Vec::new()), None)
+            .expect("failed at a step");
+        assert_eq!(kept.history.len(), MAX_TURNS);
+        assert_eq!(kept.history[0].text, "turn 17");
+    }
+
+    /// The stuck step outlives the process in the checkpoint: kept even when
+    /// no step passed, read back by the next `--resume`, and absent from a
+    /// checkpoint written before it existed.
+    #[test]
+    fn the_checkpoint_keeps_the_stuck_step_for_the_next_resume() {
+        let dir = std::env::temp_dir().join("flowproof-resume-stuck-step");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let out = dir.join("greet.trace.jsonl");
+        let spec = FlowSpec::parse(
+            "name: Greet\napp: web\nurl: https://example.test\nsteps:\n  - Click reset\n",
+        )
+        .expect("spec parses");
+        assert!(stuck_step(&out).is_none(), "no checkpoint yet");
+
+        let failure = failure_after(Vec::new());
+        keep_checkpoint(
+            &out,
+            &spec,
+            &failure,
+            stuck_after(None, None, &failure, None),
+        );
+        let stuck = stuck_step(&out).expect("kept though no step passed");
+        assert_eq!(stuck.intent, "Click reset");
+        assert!(
+            resume_steps(&out).is_none(),
+            "but there are no steps to replay"
+        );
+
+        std::fs::write(checkpoint_path(&out), r#"{"failed_at":2,"steps":[]}"#)
+            .expect("an older checkpoint");
+        assert!(stuck_step(&out).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_note_needs_resume_and_something_to_say() {
+        let record = |extra: &[&str]| {
+            let mut args = vec!["flowproof", "record", "insurance.flow.yaml"];
+            args.extend_from_slice(extra);
+            Cli::try_parse_from(args)
+        };
+        assert!(matches!(
+            record(&["--resume", "--note", "  the green banner  "])
+                .expect("parses")
+                .command,
+            Command::Record { note: Some(note), .. } if note == "the green banner"
+        ));
+        assert!(
+            record(&["--note", "the green banner"]).is_err(),
+            "a note is about a recording that is being resumed"
+        );
+        assert!(record(&["--resume", "--note", "   "]).is_err());
+        let long = "x".repeat(MAX_NOTE_CHARS + 1);
+        assert!(record(&["--resume", "--note", long.as_str()]).is_err());
     }
 
     #[test]

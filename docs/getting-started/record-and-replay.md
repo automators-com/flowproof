@@ -280,6 +280,27 @@ removes the checkpoint; it is a working file, not something to commit. A flow
 that asserts `assert_no_secret_leak` keeps no checkpoint, because its steps
 are only written once the whole run's leak scan has passed.
 
+The checkpoint also remembers the step the recording stopped at: how it
+stopped and what repair tried. When you resume, the model is given that for
+the step, so it does not repeat an attempt that already failed.
+
+If you watched it and know what it missed, say so with `--note`:
+
+```bash
+flowproof record shop.flow.yaml --resume \
+  --note "The success message is the green banner at the top of the page"
+```
+
+The note goes to the model with what was already tried, for that step only.
+It steers how the step is found or checked. It cannot change what a check
+expects: repair still refuses to rewrite an `assert`. If the recording stops
+at the same step again, the note is kept in the checkpoint with the rest, so
+the next note builds on it. `--note` needs a recording that stopped at a
+step; without one it is refused.
+
+A note is sent to your model backend like the rest of the step, and is
+written to the checkpoint file, so leave out passwords and other secrets.
+
 Element actions wait until the target is enabled, stable, and able to receive
 events. A gate that does not clear reports the failed condition, such as
 `element exists but is disabled after 5000ms`.

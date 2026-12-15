@@ -144,7 +144,7 @@ marked as an error.
 **`flowproof_record`** performs a flow once against the live app and writes its
 trace, as `flowproof record --json` does, so it does whatever the flow does: use
 test accounts. It takes `spec`, `out`, `vars`, `var`, `author`, `reuse`,
-`resume`, `no_repair`, `headed`, `cwd` and `allow_exec`. Plain steps are authored by the model
+`resume`, `note`, `no_repair`, `headed`, `cwd` and `allow_exec`. Plain steps are authored by the model
 set with `flowproof config ai`, falling back to grammar without one. A step
 that cannot be authored comes back with `needs_clarification`, the payload
 described in [the outside-in loop](self-help.md). That is a result, not an
