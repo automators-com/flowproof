@@ -48,6 +48,11 @@ can change stops repair sooner: a variable with no value, a model key the
 provider refuses, or a flow file that can't be read or written. Each attempt
 and edit is written to `<flow>.repair.json` beside the trace.
 
+The report is about the latest recording only: the next recording of the flow
+removes it, and writes a new one if repair runs again. It can quote what the
+application's screen showed when a check failed, so treat it like a
+screenshot. It is a working file, not something to commit.
+
 Repair never changes what a check expects. For a failing `assert:` it can only
 let the check wait longer, by setting or raising its `within Ns`. An edit that
 would change the expectation is refused, and the model is asked again within

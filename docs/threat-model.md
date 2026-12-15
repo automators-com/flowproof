@@ -429,6 +429,19 @@ verified end to end per `docs/getting-started/`). Everything else
 is gitignored, and is pruned locally to the most recent 10 records per suite
 (`internal/design.md`).
 
+**Working files beside the flow are the exception.** `<flow>.checkpoint.json`
+(a recording that stopped, for `record --resume`) and `<flow>.repair.json`
+(the repair loop's report) are written next to the `.flow.yaml`, not under
+`.flowproof/`, and nothing ignores them for git. Both can hold text the
+application showed: a failed check's error quotes the page, the report keeps
+that as each attempt's `error_detail`, and the checkpoint keeps a bounded
+line of it. That text is also what the repair prompt sends to the model
+backend, unredacted (`propose_patch`, `crates/flowproof-agent/src/repair.rs`).
+The lifetime of both is bounded by the next recording: a finished recording
+removes the checkpoint, and every recording starts by removing the last
+repair report. Neither is removed by anything else, so a flow that is never
+recorded again keeps them, and a `git add .` would commit them.
+
 **Not covered (real gap)**: this is disk hygiene, not a data-governance
 policy. Nothing in the docs states who owns a customer's recorded flow or
 evidence archive, how long it should be retained once handed to Automators

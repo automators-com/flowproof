@@ -173,8 +173,11 @@ fn is_assertion(step: &serde_yaml::Value) -> bool {
 }
 
 /// Ask the model for a minimal fix to the failing step. `flow_yaml` is the
-/// spec's raw source; only structured, redacted context is sent — no
-/// screenshots, no raw business data, per plan 007's model-input policy.
+/// spec's raw source, sent whole: it holds `${VAR}` references, never their
+/// values. No screenshot is sent. `ctx.detail` is sent as it is and is NOT
+/// redacted: for a failed check it quotes what the page showed, which can
+/// be a screen of the application's own text, names and figures included.
+/// The same text goes into the repair report (`<flow>.repair.json`).
 pub fn propose_patch<C: ModelClient + ?Sized>(
     client: &mut C,
     flow_yaml: &str,

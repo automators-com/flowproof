@@ -1227,6 +1227,10 @@ fn cmd_record(spec_path: &Path, options: RecordOptions) -> Result<u8, String> {
         stuck_after(earlier.as_ref(), note.as_deref(), err, report)
     };
 
+    // The report beside the flow is about its latest recording. An older
+    // one would outlive a recording that needed no repair, and it can quote
+    // the application's screen.
+    discard_repair_report(&out);
     recording_progress("Preparing recording");
     let mut driver = match record_driver(&spec) {
         Ok(driver) => driver,
@@ -2010,6 +2014,14 @@ fn resume_steps(out: &Path) -> Option<(Vec<flowproof_trace::Step>, &'static str)
         .ok()
         .map(|(_, steps)| (steps, "trace"))
         .filter(|(steps, _)| !steps.is_empty())
+}
+
+/// Remove the repair report an earlier recording of this flow left. Each
+/// recording starts without one and writes its own only if repair runs, so
+/// the report never describes a recording older than the latest. Best-effort:
+/// a report that cannot be removed is stale, not a reason to stop recording.
+fn discard_repair_report(out: &Path) {
+    let _ = std::fs::remove_file(repair_report_path(out));
 }
 
 fn write_repair_report(out: &Path, report: &flowproof_agent::RepairReport) -> Result<(), String> {
@@ -6069,6 +6081,33 @@ mod tests {
             }),
             completed: steps,
         }
+    }
+
+    /// A recording starts by clearing the last one's repair report, so a
+    /// report is always about the latest recording, and one that quoted the
+    /// screen does not stay beside a flow that has since recorded cleanly.
+    #[test]
+    fn a_new_recording_clears_the_last_ones_repair_report() {
+        let dir = std::env::temp_dir().join("flowproof-stale-repair-report");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let out = dir.join("greet.trace.jsonl");
+        let report = flowproof_agent::RepairReport {
+            attempts: Vec::new(),
+            outcome: flowproof_agent::RepairOutcome::Passed,
+        };
+        write_repair_report(&out, &report).expect("the report is written");
+        assert!(dir.join("greet.repair.json").exists());
+        // Another flow's report in the same folder is not this recording's to remove.
+        let other = dir.join("other.repair.json");
+        std::fs::write(&other, "{}").expect("another report");
+
+        discard_repair_report(&out);
+        assert!(!dir.join("greet.repair.json").exists());
+        assert!(other.exists());
+        // With nothing to remove it does nothing.
+        discard_repair_report(&out);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
