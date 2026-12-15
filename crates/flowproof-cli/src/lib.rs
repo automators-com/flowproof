@@ -1818,17 +1818,20 @@ struct Stuck {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Turn {
-    who: Who,
+    kind: TurnKind,
     text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Who {
-    /// What the engine or the model tried, and how it ended.
-    Ai,
+enum TurnKind {
+    /// How a recording stopped at the step. One per recording that stopped
+    /// there; the latest is the failure that recording reported.
+    Stopped,
+    /// What repair answered, and what running the flow again came to.
+    Tried,
     /// A `--note` from the person recording.
-    Person,
+    Said,
 }
 
 /// The most turns a checkpoint keeps for one step; the latest are kept.
@@ -1855,7 +1858,7 @@ fn note_arg(raw: &str) -> Result<String, String> {
 impl Turn {
     /// One line, bounded, so neither the checkpoint nor a prompt built from
     /// it grows with what an error happened to quote.
-    fn new(who: Who, text: &str) -> Self {
+    fn new(kind: TurnKind, text: &str) -> Self {
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let text = if line.chars().count() > MAX_TURN_CHARS {
             let cut: String = line.chars().take(MAX_TURN_CHARS).collect();
@@ -1863,7 +1866,7 @@ impl Turn {
         } else {
             line
         };
-        Self { who, text }
+        Self { kind, text }
     }
 }
 
@@ -1876,9 +1879,9 @@ impl Stuck {
             earlier: self
                 .history
                 .iter()
-                .map(|turn| match turn.who {
-                    Who::Ai => turn.text.clone(),
-                    Who::Person => format!("The person recording said: \"{}\"", turn.text),
+                .map(|turn| match turn.kind {
+                    TurnKind::Stopped | TurnKind::Tried => turn.text.clone(),
+                    TurnKind::Said => format!("The person recording said: \"{}\"", turn.text),
                 })
                 .collect(),
             note: note.map(str::to_string),
@@ -1901,7 +1904,7 @@ fn stuck_after(
         Some(stuck) if stuck.intent == intent => {
             let mut history = stuck.history.clone();
             if let Some(note) = note {
-                history.push(Turn::new(Who::Person, note));
+                history.push(Turn::new(TurnKind::Said, note));
             }
             history
         }
@@ -1922,7 +1925,7 @@ fn stuck_after(
         .first()
         .map_or_else(|| err.error.to_string(), |a| a.error_detail.clone());
     history.push(Turn::new(
-        Who::Ai,
+        TurnKind::Stopped,
         &format!("Stopped at this step: {stopped}"),
     ));
     for attempt in attempts {
@@ -1931,7 +1934,7 @@ fn stuck_after(
         };
         let answer = without_full_stop(rationale);
         history.push(Turn::new(
-            Who::Ai,
+            TurnKind::Tried,
             &if attempt.applied {
                 format!("Changed the step and ran the flow again, and it stopped again: {answer}.")
             } else {
@@ -6199,7 +6202,8 @@ mod tests {
                 "AI proposed no change. Ran the flow again without changing it, and it stopped again.",
             ]
         );
-        assert!(first.history.iter().all(|t| t.who == Who::Ai));
+        let kinds: Vec<TurnKind> = first.history.iter().map(|t| t.kind).collect();
+        assert_eq!(kinds, [TurnKind::Stopped, TurnKind::Tried, TurnKind::Tried]);
 
         // The next run was given a note and stopped at the same step.
         let second = stuck_after(
@@ -6210,7 +6214,8 @@ mod tests {
         )
         .expect("failed at a step");
         assert_eq!(second.history.len(), 5);
-        assert_eq!(second.history[3].who, Who::Person);
+        assert_eq!(second.history[3].kind, TurnKind::Said);
+        assert_eq!(second.history[4].kind, TurnKind::Stopped);
         assert_eq!(second.history[3].text, "It is in the More menu.");
         assert!(second.history[4].text.starts_with("Stopped at this step: "));
 
@@ -6229,7 +6234,7 @@ mod tests {
         let earlier = Stuck {
             intent: "Sign in".into(),
             history: vec![Turn::new(
-                Who::Ai,
+                TurnKind::Stopped,
                 "Stopped at this step: no Sign in button",
             )],
         };
@@ -6242,7 +6247,7 @@ mod tests {
             1,
             "neither the old history nor its note"
         );
-        assert_eq!(stuck.history[0].who, Who::Ai);
+        assert_eq!(stuck.history[0].kind, TurnKind::Stopped);
     }
 
     #[test]
@@ -6255,7 +6260,7 @@ mod tests {
     #[test]
     fn a_turn_is_one_bounded_line() {
         let turn = Turn::new(
-            Who::Ai,
+            TurnKind::Tried,
             &format!("first line\n  second {}", "x".repeat(900)),
         );
         assert!(turn.text.starts_with("first line second xxx"));
@@ -6264,7 +6269,7 @@ mod tests {
         let long = Stuck {
             intent: "Click reset".into(),
             history: (0..40)
-                .map(|n| Turn::new(Who::Ai, &format!("turn {n}")))
+                .map(|n| Turn::new(TurnKind::Tried, &format!("turn {n}")))
                 .collect(),
         };
         let kept = stuck_after(Some(&long), None, &failure_after(Vec::new()), None)

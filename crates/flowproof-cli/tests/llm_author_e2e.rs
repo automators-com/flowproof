@@ -818,7 +818,7 @@ fn a_resumed_recording_gives_the_stuck_step_its_history_and_the_note() {
         serde_json::from_str(&std::fs::read_to_string(&checkpoint).expect("a checkpoint is kept"))
             .expect("checkpoint parses");
     assert_eq!(kept["stuck"]["intent"], "Smash the greeting button");
-    assert_eq!(kept["stuck"]["history"][0]["who"], "ai");
+    assert_eq!(kept["stuck"]["history"][0]["kind"], "stopped");
     assert_eq!(kept["steps"].as_array().map(Vec::len), Some(1));
 
     // A note with nothing to resume is refused by the argument parser.
