@@ -392,6 +392,52 @@ impl<E: SapEngine> AppDriver for SapAppDriver<E> {
         Ok(self.resolve(selector)?.is_some())
     }
 
+    /// What `selector`'s target is and which screen it is on (plans/014):
+    /// the control's type, its technical name, how the screen labels it,
+    /// the caption of the window it sits in and the transaction. Labels,
+    /// never values: a field's text is what somebody typed, so only a
+    /// control whose text is its caption (a button, a tab, a checkbox)
+    /// gives it as a label. Best-effort, like the web driver's.
+    fn fingerprint(
+        &mut self,
+        selector: &UiaSelector,
+    ) -> Result<Option<flowproof_trace::format::Fingerprint>, DriverError> {
+        let Some(element) = self.resolve(selector).ok().flatten() else {
+            return Ok(None);
+        };
+        let filled = |text: &str| {
+            Some(SapElement::without_required_marker(text).to_string()).filter(|t| !t.is_empty())
+        };
+        let captioned = matches!(
+            element.kind.as_str(),
+            "GuiButton" | "GuiTab" | "GuiCheckBox" | "GuiRadioButton" | "GuiLabel" | "GuiMenu"
+        );
+        let label =
+            filled(&element.tooltip).or_else(|| captioned.then(|| filled(&element.text)).flatten());
+        // A control on a popup is on the popup's screen, not the one behind.
+        let window = format!("wnd[{}]", window_index(&element.id).unwrap_or(0));
+        let title = self
+            .engine
+            .find_by_id(&window)
+            .ok()
+            .flatten()
+            .and_then(|w| filled(&w.text));
+        let app = self
+            .engine
+            .session_info()
+            .ok()
+            .flatten()
+            .and_then(|info| filled(&info.transaction));
+        Ok(Some(flowproof_trace::format::Fingerprint {
+            kind: filled(&element.kind),
+            name: filled(&element.name),
+            label,
+            title,
+            app,
+            ui5_type: None,
+        }))
+    }
+
     fn invoke(&mut self, selector: &UiaSelector) -> Result<(), DriverError> {
         let element = self.require(selector)?;
         match element.kind.as_str() {
@@ -1630,6 +1676,90 @@ mod tests {
         assert_eq!(status.severity, "error");
         assert_eq!(status.text, "Sales document type ZZZ is not defined");
         assert!(screen.popup.is_none(), "no window over the main one");
+    }
+
+    /// A recorded step says what its control is and which screen it is on,
+    /// so an exporter can gather a screen's controls the way a tester does
+    /// (one Tosca module per screen). A field's own text is a value and is
+    /// never part of it.
+    #[test]
+    fn a_fingerprint_names_the_control_and_its_screen_but_not_its_value() {
+        let mut elements = order_screen();
+        elements
+            .iter_mut()
+            .find(|e| e.id == "wnd[0]/usr/ctxtVBAK-AUART")
+            .expect("order type")
+            .text = "OR".into();
+        elements.extend([
+            SapElement {
+                id: "wnd[0]".into(),
+                kind: "GuiMainWindow".into(),
+                text: "Create Sales Order: Initial Screen".into(),
+                ..Default::default()
+            },
+            SapElement {
+                id: "wnd[1]".into(),
+                kind: "GuiModalWindow".into(),
+                text: "Exit Order Processing".into(),
+                ..Default::default()
+            },
+            SapElement {
+                id: "wnd[1]/usr/btnSPOP-OPTION1".into(),
+                kind: "GuiButton".into(),
+                name: "SPOP-OPTION1".into(),
+                text: "Yes".into(),
+                ..Default::default()
+            },
+        ]);
+        let mut engine = FakeEngine::with_elements(elements);
+        engine.session_info = Some(SapSessionInfo {
+            transaction: "VA01".into(),
+            program: "SAPMV45A".into(),
+            screen_number: "0101".into(),
+        });
+        let mut d = SapAppDriver::with_engine(engine);
+        let by_id = |id: &str| UiaSelector {
+            automation_id: Some(id.into()),
+            ..Default::default()
+        };
+
+        let field = d
+            .fingerprint(&by_id("wnd[0]/usr/ctxtVBAK-AUART"))
+            .unwrap()
+            .expect("the field is on screen");
+        assert_eq!(field.kind.as_deref(), Some("GuiCTextField"));
+        assert_eq!(field.name.as_deref(), Some("VBAK-AUART"));
+        assert_eq!(field.label.as_deref(), Some("Order Type"));
+        assert_eq!(
+            field.title.as_deref(),
+            Some("Create Sales Order: Initial Screen")
+        );
+        assert_eq!(field.app.as_deref(), Some("VA01"));
+        for part in [
+            &field.kind,
+            &field.name,
+            &field.label,
+            &field.title,
+            &field.app,
+        ] {
+            assert_ne!(
+                part.as_deref(),
+                Some("OR"),
+                "a field's value is not recorded"
+            );
+        }
+
+        // A button's text is its caption, and a popup is its own screen.
+        let yes = d
+            .fingerprint(&by_id("wnd[1]/usr/btnSPOP-OPTION1"))
+            .unwrap()
+            .expect("the button is on screen");
+        assert_eq!(yes.kind.as_deref(), Some("GuiButton"));
+        assert_eq!(yes.label.as_deref(), Some("Yes"));
+        assert_eq!(yes.title.as_deref(), Some("Exit Order Processing"));
+
+        // Nothing on screen, nothing described.
+        assert_eq!(d.fingerprint(&by_id("wnd[0]/usr/txtGONE")).unwrap(), None);
     }
 
     #[test]

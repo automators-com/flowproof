@@ -10,6 +10,7 @@
 
 use flowproof_adapters::sap_com::SapAppDriver;
 use flowproof_agent::FlowSpec;
+use flowproof_driver::{AppDriver, UiaSelector};
 
 /// A logged-in session already exists on every machine this test runs on
 /// today (attach-only, `connection` omitted). SAP_CONNECTION lets an
@@ -57,6 +58,24 @@ fn navigates_a_real_sap_session() {
     let (report, _run_dir) =
         flowproof_replay::run_trace(&trace_path, &mut driver).expect("replay runs");
     assert!(report.passed, "sap flow must replay: {report:#?}");
+
+    // The flow ends on Easy Access. What the real session says about a
+    // control there is what a recorded step carries as its fingerprint: the
+    // control's type and the caption of the window it is in.
+    let seen = driver
+        .fingerprint(&UiaSelector {
+            automation_id: Some("wnd[0]/tbar[0]/okcd".into()),
+            ..Default::default()
+        })
+        .expect("the session answers")
+        .expect("the command field is on every screen");
+    assert_eq!(seen.kind.as_deref(), Some("GuiOkCodeField"), "{seen:?}");
+    assert!(
+        seen.title
+            .as_deref()
+            .is_some_and(|title| title.contains("SAP Easy Access")),
+        "the window's caption is the screen's title: {seen:?}"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }
