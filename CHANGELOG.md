@@ -6,6 +6,12 @@ together).
 
 ## Unreleased
 
+- **A repair report no longer outlives the recording it is about.**
+  `<flow>.repair.json` was written whenever repair ran and never removed, so
+  a flow that later recorded cleanly kept an old report beside it. A report
+  can quote what the application's screen showed when a check failed. Every
+  recording now starts by removing the last one's report, and writes a new
+  one only if repair runs.
 - **`record --resume` remembers the step a recording stopped at, and takes a
   note about it.** A resumed recording replayed the steps that had passed and
   then worked on the stuck step as if nobody had seen it before, so the model
