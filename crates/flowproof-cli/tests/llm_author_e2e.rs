@@ -710,3 +710,147 @@ fn authors_via_live_anthropic() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A fake OpenAI-compatible model that answers each request with
+/// `answer(body)` until `stop` is set, and hands back the bodies it was sent.
+fn serve_until_stopped(
+    server: tiny_http::Server,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    answer: fn(&str) -> &'static str,
+) -> std::thread::JoinHandle<Vec<String>> {
+    std::thread::spawn(move || {
+        let mut bodies = Vec::new();
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let Ok(Some(mut request)) = server.recv_timeout(std::time::Duration::from_millis(100))
+            else {
+                continue;
+            };
+            let mut body = String::new();
+            std::io::Read::read_to_string(request.as_reader(), &mut body).ok();
+            let payload = serde_json::json!({
+                "choices": [{"message": {"role": "assistant", "content": answer(&body)}}]
+            });
+            let response = tiny_http::Response::from_string(payload.to_string()).with_header(
+                tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
+                    .expect("header"),
+            );
+            bodies.push(body);
+            request.respond(response).ok();
+        }
+        bodies
+    })
+}
+
+/// `flowproof record` against a fake model, with `extra` flags; returns the
+/// process output and every request body the model was sent.
+fn record_with_fake_model(
+    dir: &std::path::Path,
+    spec: &std::path::Path,
+    extra: &[&str],
+    answer: fn(&str) -> &'static str,
+) -> (std::process::Output, Vec<String>) {
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("fake server binds");
+    let base_url = format!("http://{}", server.server_addr());
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let serving = serve_until_stopped(server, stop.clone(), answer);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_flowproof"))
+        .arg("record")
+        .arg(spec)
+        .args(["--json", "--no-repair", "--headless"])
+        .args(extra)
+        // No config file of the machine's own decides the model.
+        .env("HOME", dir)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("FLOWPROOF_AI_PROVIDER", "openai-compatible")
+        .env("FLOWPROOF_AI_BASE_URL", &base_url)
+        .env("FLOWPROOF_AI_MODEL", "fake")
+        .env("FLOWPROOF_NO_UPDATE_CHECK", "1")
+        .output()
+        .expect("flowproof runs");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    (output, serving.join().expect("server thread"))
+}
+
+/// A recording that stops at a step is resumed with a note: the steps that
+/// passed are replayed without the model, and the step it stopped at is
+/// authored with how it stopped before and what the person says about it.
+#[test]
+fn a_resumed_recording_gives_the_stuck_step_its_history_and_the_note() {
+    if std::env::var("FLOWPROOF_E2E").as_deref() != Ok("1") {
+        eprintln!("skipping LLM-author E2E: set FLOWPROOF_E2E=1 to run it");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flowproof-note-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let page = dir.join("greeter.html");
+    std::fs::write(&page, GREETER_HTML).expect("page written");
+    let spec = dir.join("greet.flow.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            "name: Greet with a note\napp: web\nurl: file://{}\nsteps:\n  \
+             - Put Ada into the box labelled with the name\n  - Smash the greeting button\n",
+            page.display()
+        ),
+    )
+    .expect("flow written");
+    let checkpoint = dir.join("greet.checkpoint.json");
+    let trace = dir.join("greet.trace.jsonl");
+    const NOTE: &str = "It is the button that says Greet";
+
+    // First recording: the model finds the name field and then keeps naming
+    // a button that is not on the page.
+    let (first, _) = record_with_fake_model(&dir, &spec, &[], |body| {
+        if body.contains("Current step to perform: Put Ada into the box") {
+            r##"{"action":"type_text","target":"css:#name","text":"Ada"}"##
+        } else {
+            r##"{"action":"click","target":"css:#nonsense"}"##
+        }
+    });
+    assert!(
+        !first.status.success(),
+        "the second step has no answer: {}",
+        String::from_utf8_lossy(&first.stdout)
+    );
+    assert!(!trace.exists(), "a failed recording writes no trace");
+    let kept: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&checkpoint).expect("a checkpoint is kept"))
+            .expect("checkpoint parses");
+    assert_eq!(kept["stuck"]["intent"], "Smash the greeting button");
+    assert_eq!(kept["stuck"]["history"][0]["kind"], "stopped");
+    assert_eq!(kept["steps"].as_array().map(Vec::len), Some(1));
+
+    // A note with nothing to resume is refused by the argument parser.
+    let (alone, asked) = record_with_fake_model(&dir, &spec, &["--note", NOTE], |_| "[]");
+    assert!(!alone.status.success());
+    assert!(asked.is_empty(), "nothing ran");
+
+    // Resumed with the note: only the stuck step reaches the model.
+    let (second, bodies) =
+        record_with_fake_model(&dir, &spec, &["--resume", "--note", NOTE], |body| {
+            if body.contains("It is the button that says Greet") {
+                r##"{"action":"click","target":"css:#greet"}"##
+            } else {
+                r##"{"action":"click","target":"css:#nonsense"}"##
+            }
+        });
+    assert!(
+        second.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&second.stdout),
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(bodies.len(), 1, "the name step was replayed, not authored");
+    assert!(bodies[0].contains("Current step to perform: Smash the greeting button"));
+    assert!(bodies[0].contains("An earlier recording of this flow stopped at this step"));
+    assert!(bodies[0].contains("Stopped at this step: "));
+    assert!(bodies[0].contains(NOTE));
+    let result: serde_json::Value = serde_json::from_slice(&second.stdout).expect("json result");
+    assert_eq!(result["reused_steps"], 1);
+    assert_eq!(result["resumed_from"], "checkpoint");
+    assert!(trace.exists());
+    assert!(!checkpoint.exists(), "a finished recording clears it");
+
+    std::fs::remove_dir_all(&dir).ok();
+}

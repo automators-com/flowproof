@@ -142,6 +142,21 @@ never to deny them; this is deliberate (module doc,
    (`secret_scan.rs:25,74`). A detected leak fails the run before a trace is
    written: this is a store-guard, not a redaction.
 
+**A person's note and a stuck step's history (`record --resume --note`)**:
+when a recording stops at a step, `<flow>.checkpoint.json` keeps how it
+stopped and what repair answered (`stuck` in `Checkpoint`,
+`crates/flowproof-cli/src/lib.rs`), each entry cut to one bounded line. An
+error can quote the screen, so this is the same class of text the failure
+report and `<flow>.repair.json` already hold. On the next `--resume` those
+lines, and the text passed as `--note`, are added to the prompts of that one
+step (`crates/flowproof-agent/src/guidance.rs`) and sent to the configured
+model backend. Neither is scanned or redacted: a note is free text the person
+typed, and it is also written to the checkpoint if the recording stops at
+the same step again. The CLI help and the docs say to leave secrets out; that
+is advice, not enforcement. A flow that asserts `assert_no_secret_leak` keeps
+no checkpoint and so no history. The note cannot widen what repair may do:
+`apply_patch` still refuses any change to an `assert` step.
+
 **Not covered (real gap)**: there is no automatic, always-on secret scanner
 in this repository, not in flowproof's own execution path, and not at the
 repository level. GitHub's own free secret scanning is currently **disabled**

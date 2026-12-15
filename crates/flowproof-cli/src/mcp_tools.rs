@@ -79,6 +79,12 @@ pub(crate) fn list() -> Value {
             "reuse": switch("Reuse every old step whose target still resolves; re-author only \
                 what drifted. Needs an existing trace."),
             "resume": switch("Pick up where the last recording of this flow stopped."),
+            "note": { "type": "string", "maxLength": 2000,
+                "description": "With `resume`, after a recording stopped at a step: what the \
+                    person says the model missed there, in their words. The model is given it, \
+                    with what was already tried, when that step is worked on again. It never \
+                    changes what a check expects. Pass what the person told you; do not make \
+                    one up." },
             "no_repair": switch("On a failure, stop and report instead of letting the model \
                 patch the failing step and retry."),
         }), &["spec"]),
@@ -181,6 +187,7 @@ fn tool(name: &str) -> Option<Tool> {
                 ("author", Text),
                 ("reuse", Switch),
                 ("resume", Switch),
+                ("note", Text),
                 ("no_repair", Switch),
                 ("vars", Text),
                 ("var", Vars),

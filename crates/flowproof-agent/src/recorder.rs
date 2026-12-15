@@ -2846,6 +2846,8 @@ fn author_actions<D: AppDriver, C: ModelClient>(
     // What a pixels-only screen read around this step - see
     // [`crate::author::ScreenReadings`].
     readings: Option<crate::author::ScreenReadings<'_>>,
+    // What an earlier recording left about the step it stopped at.
+    guidance: Option<&crate::StepGuidance>,
 ) -> Result<AuthoredActions, RecordError> {
     let intent = spec_step.intent();
     let intent = intent.as_str();
@@ -3003,17 +3005,18 @@ fn author_actions<D: AppDriver, C: ModelClient>(
             scene: &scene,
             readings,
         };
+        let mut guided = crate::Guided::new(*client, guidance.and_then(|g| g.for_step(intent)));
         let authored = match model_screenshot(driver, app_id) {
             Some((png, scale)) => {
-                let mut seeing = crate::llm::Seeing::new(*client, png, scale);
+                let mut seeing = crate::llm::Seeing::new(&mut guided, png, scale);
                 if natural_check {
                     crate::author::author_checks(&mut seeing, &ctx)
                 } else {
                     crate::author::author_steps_continuable(&mut seeing, &ctx)
                 }
             }
-            None if natural_check => crate::author::author_checks(*client, &ctx),
-            None => crate::author::author_steps_continuable(*client, &ctx),
+            None if natural_check => crate::author::author_checks(&mut guided, &ctx),
+            None => crate::author::author_steps_continuable(&mut guided, &ctx),
         };
         return match authored {
             Ok((actions, continues)) => {
@@ -3308,6 +3311,7 @@ fn replan_remainder<D: AppDriver, C: ModelClient>(
     intent: &str,
     executed: &[String],
     refusal: &str,
+    guidance: Option<&crate::StepGuidance>,
 ) -> Result<Option<(Vec<ResolvedAction>, bool)>, RecordError> {
     let Some(client) = client.as_mut() else {
         return Ok(None);
@@ -3349,12 +3353,13 @@ fn replan_remainder<D: AppDriver, C: ModelClient>(
         refusal,
         page_text: &page_text,
     };
+    let mut guided = crate::Guided::new(*client, guidance.and_then(|g| g.for_step(intent)));
     let outcome = match model_screenshot(driver, app_id) {
         Some((png, scale)) => {
-            let mut seeing = crate::llm::Seeing::new(*client, png, scale);
+            let mut seeing = crate::llm::Seeing::new(&mut guided, png, scale);
             crate::author::author_remainder(&mut seeing, &ctx, &progress)
         }
-        None => crate::author::author_remainder(*client, &ctx, &progress),
+        None => crate::author::author_remainder(&mut guided, &ctx, &progress),
     };
     match outcome? {
         crate::author::Remainder::Complete => Ok(None),
@@ -3497,6 +3502,7 @@ pub fn record_with_reuse_and_options<D: AppDriver, C: ModelClient>(
         client,
         old_steps,
         recording_options,
+        None,
     )
     .map_err(|located| located.error)
 }
@@ -3554,6 +3560,20 @@ pub fn record_located<D: AppDriver>(
     old_steps: Option<&[Step]>,
     recording: flowproof_driver::RecordingOptions,
 ) -> Result<RecordSummary, LocatedRecordError> {
+    record_located_guided(spec, driver, out, author, old_steps, recording, None)
+}
+
+/// [`record_located`], with what an earlier recording left about the step it
+/// stopped at: the model is given it when that step is authored again.
+pub fn record_located_guided<D: AppDriver>(
+    spec: &FlowSpec,
+    driver: &mut D,
+    out: &Path,
+    author: Author,
+    old_steps: Option<&[Step]>,
+    recording: flowproof_driver::RecordingOptions,
+    guidance: Option<&crate::StepGuidance>,
+) -> Result<RecordSummary, LocatedRecordError> {
     let mut client = ConfiguredModel::from_env_result().map_err(RecordError::from)?;
     record_with_reuse_located(
         spec,
@@ -3563,9 +3583,11 @@ pub fn record_located<D: AppDriver>(
         client.as_mut(),
         old_steps,
         recording,
+        guidance,
     )
 }
 
+#[allow(clippy::too_many_arguments)] // internal plumbing fn, same shape as record_steps
 fn record_with_reuse_located<D: AppDriver, C: ModelClient>(
     spec: &FlowSpec,
     driver: &mut D,
@@ -3574,6 +3596,7 @@ fn record_with_reuse_located<D: AppDriver, C: ModelClient>(
     client: Option<&mut C>,
     old_steps: Option<&[Step]>,
     recording_options: flowproof_driver::RecordingOptions,
+    guidance: Option<&crate::StepGuidance>,
 ) -> Result<RecordSummary, LocatedRecordError> {
     let mut live = LiveSteps::from_env();
     let result = record_steps(
@@ -3585,6 +3608,7 @@ fn record_with_reuse_located<D: AppDriver, C: ModelClient>(
         old_steps,
         recording_options,
         &mut live,
+        guidance,
     );
     result.map_err(|error| {
         let step = live.current.as_ref().map(|(intent, _)| {
@@ -3617,6 +3641,7 @@ fn record_steps<D: AppDriver, C: ModelClient>(
     old_steps: Option<&[Step]>,
     recording_options: flowproof_driver::RecordingOptions,
     live: &mut LiveSteps,
+    guidance: Option<&crate::StepGuidance>,
 ) -> Result<RecordSummary, RecordError> {
     // The multi-surface vocabulary parses (so the format is stable and its
     // validation is real) but the engine has not shipped: refuse before
@@ -4003,6 +4028,7 @@ fn record_steps<D: AppDriver, C: ModelClient>(
             &mut llm_used,
             &mut reuse,
             readings,
+            guidance,
         )
         .map_err(|err| match err {
             // An empty blank page reads as a broken one to the model.
@@ -4118,6 +4144,7 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                     &executed_summaries,
                     "those actions ran and the screen has changed. Author the rest of \
                      the step against it, or reply step_complete if nothing remains",
+                    guidance,
                 )? {
                     None => break,
                     Some((rest, continues)) => {
@@ -4261,6 +4288,7 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                                 &step_intent,
                                 &executed_summaries,
                                 &refusal,
+                                guidance,
                             )? {
                                 None => break,
                                 Some((rest, continues)) => {
@@ -4334,6 +4362,7 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                                  repeat the action that leaves this screen",
                                 descriptors.join("; ")
                             ),
+                            guidance,
                         )? {
                             None => break,
                             Some((rest, continues)) => {
@@ -4477,6 +4506,7 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                                 &step_intent,
                                 &executed_summaries,
                                 &refusal,
+                                guidance,
                             )? {
                                 None => break,
                                 Some((rest, continues)) => {
@@ -6990,6 +7020,7 @@ steps:
             Some(&mut client),
             None,
             options(),
+            None,
         )
         .expect_err("the third step has no answer");
         let intents: Vec<&str> = failed.completed.iter().map(|s| s.intent.as_str()).collect();
@@ -7018,6 +7049,7 @@ steps:
             Some(&mut client),
             Some(&failed.completed),
             options(),
+            None,
         )
         .expect("the retry records");
         assert_eq!(
@@ -7027,6 +7059,57 @@ steps:
         );
         assert_eq!(summary.reused_steps, 3);
         assert_eq!(summary.steps, 4);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What an earlier recording left about the step it stopped at reaches
+    /// the model for that step and no other: the note is about one screen,
+    /// and on any other step it would be noise at best.
+    #[test]
+    fn only_the_step_a_recording_stopped_at_is_authored_with_its_guidance() {
+        let spec = FlowSpec::parse(
+            "name: Signup\napp: web\nurl: https://example.test\nsteps:\n  \
+             - Fill in the email\n  - Save the profile\n  - Publish it\n",
+        )
+        .expect("spec parses");
+        let dir = std::env::temp_dir().join("flowproof-guided-stuck-step");
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let out = dir.join("signup.trace.jsonl");
+        let mut driver = MockAppDriver::new(&["#email", "#save", "#publish"]);
+        driver.scene = Some(
+            r##"[{"target":"css:#email","tag":"input","label":"Email"},
+             {"target":"css:#save","tag":"button","text":"Save"},
+             {"target":"css:#publish","tag":"button","text":"Publish"}]"##
+                .into(),
+        );
+        let mut client = ScriptedClient::new(&[
+            r##"[{"action":"type_text","target":"css:#email","text":"me@work.example"}]"##,
+            r##"[{"action":"click","target":"css:#save"}]"##,
+            r##"[{"action":"click","target":"css:#publish"}]"##,
+        ]);
+        let guidance = crate::StepGuidance {
+            intent: "Save the profile".into(),
+            earlier: vec!["Pressed the Publish button instead.".into()],
+            note: Some("Save is the button under the form, not the one in the header.".into()),
+        };
+        record_with_reuse_located(
+            &spec,
+            &mut driver,
+            &out,
+            Author::Auto,
+            Some(&mut client),
+            None,
+            flowproof_driver::RecordingOptions::default(),
+            Some(&guidance),
+        )
+        .expect("records");
+        assert_eq!(client.prompts.len(), 3);
+        assert!(client.prompts[1].contains("Pressed the Publish button instead."));
+        assert!(client.prompts[1].contains("the button under the form"));
+        for other in [&client.prompts[0], &client.prompts[2]] {
+            assert!(!other.contains("the button under the form"));
+            assert!(!other.contains("An earlier recording of this flow"));
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -9132,6 +9215,7 @@ steps:
             None,
             flowproof_driver::RecordingOptions::default(),
             &mut live,
+            None,
         )
         .expect_err("the second button is not on the page");
         assert!(matches!(err, RecordError::ElementNotFound { .. }));

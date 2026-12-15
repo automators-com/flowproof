@@ -13,6 +13,7 @@ pub mod doc_author;
 pub mod doc_formats;
 pub mod draft_assembly;
 mod flow_text;
+pub mod guidance;
 pub mod heal;
 pub mod llm;
 pub mod recorder;
@@ -24,14 +25,15 @@ pub mod video_author;
 
 pub use acp::{AcpModelClient, AgentKind};
 pub use clarify::{Clarification, ClarifyStage};
+pub use guidance::{Guided, StepGuidance};
 pub use heal::{
     heal, heal_fallbacks, heal_with_author, proposed_path, Fallback, HealError, HealReport,
 };
 pub use llm::{ConfiguredModel, HttpModelClient, ImagePart, ModelClient};
 pub use recorder::{
     record, record_incremental, record_incremental_with_options, record_located,
-    record_with_author, record_with_author_and_options, surface_targets, Author, FailedStep,
-    FailurePoint, LocatedRecordError, RecordError, RecordSummary,
+    record_located_guided, record_with_author, record_with_author_and_options, surface_targets,
+    Author, FailedStep, FailurePoint, LocatedRecordError, RecordError, RecordSummary,
 };
 pub use repair::{
     apply_patch, diagnose, find_step_path, propose_patch, widen_timeout, FailureContext,

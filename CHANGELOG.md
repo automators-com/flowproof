@@ -4,6 +4,21 @@ All notable changes to flowproof are recorded here. Versions follow the
 workspace version (Rust crates, the Python wheel, and the npm package move
 together).
 
+## Unreleased
+
+- **`record --resume` remembers the step a recording stopped at, and takes a
+  note about it.** A resumed recording replayed the steps that had passed and
+  then worked on the stuck step as if nobody had seen it before, so the model
+  often repeated the attempt that had just failed. The checkpoint now keeps
+  how the recording stopped at that step and what repair tried, and the model
+  is given it when the step is authored again. `--note "<text>"` adds what you
+  saw, in your own words, for example "the success message is the green
+  banner at the top". It steers how the step is found or checked and never
+  changes what a check expects. If the recording stops at the same step
+  again, the note is kept with the rest. The note is sent to your model
+  backend and written to `<flow>.checkpoint.json`, so leave out secrets.
+  `flowproof_record` takes it as `note`.
+
 ## 0.29.0
 
 - **A repair while recording no longer rewrites the whole flow file.** A
