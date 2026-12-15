@@ -1725,7 +1725,7 @@ mod tests {
 
         let field = d
             .fingerprint(&by_id("wnd[0]/usr/ctxtVBAK-AUART"))
-            .unwrap()
+            .expect("the driver answers")
             .expect("the field is on screen");
         assert_eq!(field.kind.as_deref(), Some("GuiCTextField"));
         assert_eq!(field.name.as_deref(), Some("VBAK-AUART"));
@@ -1752,14 +1752,18 @@ mod tests {
         // A button's text is its caption, and a popup is its own screen.
         let yes = d
             .fingerprint(&by_id("wnd[1]/usr/btnSPOP-OPTION1"))
-            .unwrap()
+            .expect("the driver answers")
             .expect("the button is on screen");
         assert_eq!(yes.kind.as_deref(), Some("GuiButton"));
         assert_eq!(yes.label.as_deref(), Some("Yes"));
         assert_eq!(yes.title.as_deref(), Some("Exit Order Processing"));
 
         // Nothing on screen, nothing described.
-        assert_eq!(d.fingerprint(&by_id("wnd[0]/usr/txtGONE")).unwrap(), None);
+        assert_eq!(
+            d.fingerprint(&by_id("wnd[0]/usr/txtGONE"))
+                .expect("the driver answers"),
+            None
+        );
     }
 
     #[test]
