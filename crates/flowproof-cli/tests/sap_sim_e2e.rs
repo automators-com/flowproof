@@ -167,6 +167,26 @@ fn real_com_engine_records_and_replays_against_the_simulator() {
             trace.contains(r#""id":"wnd[0]/usr/txtVBAK-KUNNR""#),
             "scripting ids recorded under the documented payload key"
         );
+        // Each step says what its control is and which screen it is on,
+        // read through real COM: the type, the technical name, the tooltip
+        // as the label and the window's caption. Never what was typed.
+        let customer: serde_json::Value = trace
+            .lines()
+            .find(|line| line.contains(r#""id":"wnd[0]/usr/txtVBAK-KUNNR""#))
+            .map(|line| serde_json::from_str(line).expect("a step is JSON"))
+            .expect("the customer step");
+        let seen = &customer["observed"]["fingerprint"];
+        assert_eq!(seen["kind"], "GuiTextField", "fingerprint: {seen}");
+        assert_eq!(seen["name"], "VBAK-KUNNR", "fingerprint: {seen}");
+        assert_eq!(seen["label"], "Customer", "fingerprint: {seen}");
+        assert_eq!(
+            seen["title"], "Create Standard Order",
+            "fingerprint: {seen}"
+        );
+        assert!(
+            !seen.to_string().contains("4711"),
+            "a field's value is not part of its fingerprint: {seen}"
+        );
 
         // Replay through a fresh COM attachment. The simulator keeps its
         // state (the status bar text), which the surface assert re-reads.
