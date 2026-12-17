@@ -192,6 +192,27 @@ $ flowproof run display-info-record.flow.yaml --vars qa.values.yaml
 $ flowproof run display-info-record.flow.yaml --var MATERIAL=M-99999
 ```
 
+#### A step that does not name its data
+
+A step such as `Fill in the registration form` names no data. When an
+authoring model records it, the model is told which values the values file
+and `--var` supply, by name and never by value, and types a reference to the
+one that fits each field, so the trace keeps `${NAME}` like a step that named
+it.
+
+For a field no supplied value fits, the recording stops and names the data it
+is missing. It does not make a value up: a made-up value would be recorded as
+a literal that nothing marks as the model's. You then either supply the data
+and record again, or agree to made-up data for that recording:
+
+```console
+$ flowproof record signup.flow.yaml --invent-data
+```
+
+The result lists what the model made up, as a warning on the step. Naming the
+data in the step (`Type ${FIRST_NAME} into the "First name" field`) is still
+the surest way, because it says which value goes where.
+
 ### `flowproof doctor --sap` / `--fiori`: is any of this reachable?
 
 Writing a config profile doesn't tell you it actually points at something

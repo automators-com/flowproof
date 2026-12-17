@@ -54,10 +54,21 @@ FIRST_NAME: "Ada"
 - If another tool supplies test data, such as a test-data generator or the
   system of record, call it first and write what it returns into that file. If
   nothing supplies a value, ask the user for it.
+- If that tool fails, or returns nothing for a value the flow needs, stop and
+  tell the user: what you asked for and what came back. Do not fill the gap
+  with values of your own, and do not record. Ask whether to try again, to be
+  given the data, or to let the model make it up.
 - Never leave a step that needs data it does not name, such as `Fill in the
-  form with the customer's details`. With an authoring model configured the
-  step is not handed back to you: the model makes up values, and the
-  assertions that expect yours then fail.
+  form with the customer's details`. The authoring model is told which values
+  the file supplies and uses them, but a step that names its data is the only
+  one you can check.
+- A recording never makes up data on its own. A step that needs a value
+  nothing supplies stops the recording: the result names the missing fields
+  under `needs_clarification` and carries a `consent` line. Show the user
+  which data is missing and ask them to choose between supplying it and
+  made-up data. Pass `invent_data: true` only after they choose made-up data,
+  and only for that recording; then tell them what was made up, which the
+  result lists under `routing`.
 - Quote a field's label as usual, but keep variables out of the quotes: a
   variable inside a quoted target is not replaced, so `Click "${NAME}"` looks
   for that literal text. Put variables in what is typed and in what an

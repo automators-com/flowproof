@@ -13,6 +13,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
+use flowproof_agent::author::INVENT_CONSENT_MARKER;
+
+/// What the agent is told when a recording stopped rather than make up data.
+const INVENT_CONSENT: &str = "Nothing was made up. Tell the person which data this step is \
+    missing and ask them to choose: supply it (name it in the step as ${VAR} and pass the \
+    values as `vars` or `var`), or let the model make it up. Call again with invent_data: true \
+    only if they choose made-up data.";
+
 pub(crate) fn list() -> Value {
     let path = |what: &str| json!({ "type": "string", "description": what });
     let step = |what: &str| json!({ "type": "integer", "minimum": 1, "description": what });
@@ -69,9 +77,11 @@ pub(crate) fn list() -> Value {
             they fall back to deterministic grammar. A step that cannot be authored comes back \
             with `needs_clarification`: what was ambiguous and what the screen offered. That is \
             a result, not an error: reword that step in the .flow.yaml and record again, or ask \
-            the person for missing business data rather than guessing it. With a model set, a \
-            step that needs data it does not name is not handed back: the model makes values \
-            up. Write such a step with `${VAR}` and pass the values as `vars`.",
+            the person for missing business data rather than guessing it. The model is told \
+            which values `vars` and `var` supply, by name, and uses them. A step that needs \
+            data nothing supplies is handed back too, with the fields it needs: nothing is \
+            made up unless the person agrees (`invent_data`). Name data in a step as `${VAR}` \
+            and pass the values as `vars`.",
         "inputSchema": schema(json!({
             "spec": spec, "vars": vars, "var": var, "headed": headed, "allow_exec": allow_exec,
             "author": author,
@@ -87,6 +97,13 @@ pub(crate) fn list() -> Value {
                     one up." },
             "no_repair": switch("On a failure, stop and report instead of letting the model \
                 patch the failing step and retry."),
+            "invent_data": switch("Let the authoring model make up a value for a field the \
+                step gives no value for and no supplied value fits. Off by default: the \
+                recording then stops and names the missing data. Tell the person which data \
+                is missing and ask whether to supply it or let the model make it up; pass \
+                true only if they choose made-up data, for that recording. Never pass it \
+                because a tool that should have supplied the data failed: say that it \
+                failed and ask. The result lists what was made up, under `routing`."),
         }), &["spec"]),
     }, {
         "name": "flowproof_heal",
@@ -189,6 +206,7 @@ fn tool(name: &str) -> Option<Tool> {
                 ("resume", Switch),
                 ("note", Text),
                 ("no_repair", Switch),
+                ("invent_data", Switch),
                 ("vars", Text),
                 ("var", Vars),
                 ("headed", Headed),
@@ -618,6 +636,9 @@ fn record_result(mut result: Value, outcome: Outcome) -> Value {
         (code, Some(payload)) if payload.get("needs_clarification").is_some() => {
             result["exit_code"] = json!(code);
             result["recorded"] = json!(false);
+            if payload.to_string().contains(INVENT_CONSENT_MARKER) {
+                result["consent"] = json!(INVENT_CONSENT);
+            }
             result["result"] = payload;
             tool_result(result, false)
         }
@@ -649,7 +670,13 @@ fn engine_error(
     stderr: String,
 ) -> Value {
     result["exit_code"] = json!(code);
-    if stderr.contains("without consent") {
+    let made_up_data = stderr.contains(INVENT_CONSENT_MARKER)
+        || json
+            .as_ref()
+            .is_some_and(|json| json.to_string().contains(INVENT_CONSENT_MARKER));
+    if made_up_data {
+        result["consent"] = json!(INVENT_CONSENT);
+    } else if stderr.contains("without consent") {
         result["consent"] = json!(
             "Nothing ran. Show the person the command above and where it comes from; \
             call again with allow_exec: true only if they agree to run it."

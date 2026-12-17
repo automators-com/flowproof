@@ -467,6 +467,13 @@ enum Command {
         /// execute its suite. `FLOWPROOF_ALLOW_EXEC=1` is an equal opt-in.
         #[arg(long = "allow-exec")]
         allow_exec: bool,
+        /// Let the authoring model make up a value for a field when the step
+        /// gives none and no supplied value (`--vars`, `--var`) fits. Off by
+        /// default: such a step stops the recording and says which data is
+        /// missing, so a made-up value is never recorded without the person
+        /// having agreed to it. With it, the result lists what was made up.
+        #[arg(long = "invent-data")]
+        invent_data: bool,
     },
     /// Deterministically replay a recorded flow (zero LLM calls). Point it
     /// at a DIRECTORY to run every *.flow.yaml under it as a suite with one
@@ -1078,6 +1085,41 @@ struct RecordOptions {
     no_repair: bool,
     repair_attempts: Option<u8>,
     agent_conversation: bool,
+    invent_data: bool,
+}
+
+/// Puts back the data policy that was in force before a recording set its
+/// own, when the recording ends.
+struct DataPolicyGuard(Option<flowproof_agent::author::DataPolicy>);
+
+impl DataPolicyGuard {
+    /// The policy of one `record`: the names of the values supplied for the
+    /// flow, and whether the person agreed to made-up data.
+    fn set(variables: Vec<String>, invent: bool) -> Self {
+        Self(Some(flowproof_agent::author::set_data_policy(
+            flowproof_agent::author::DataPolicy { variables, invent },
+        )))
+    }
+}
+
+impl Drop for DataPolicyGuard {
+    fn drop(&mut self) {
+        if let Some(previous) = self.0.take() {
+            flowproof_agent::author::set_data_policy(previous);
+        }
+    }
+}
+
+/// Whether a recording stopped because a step needs data nothing supplies
+/// and the person has not agreed to made-up data. Repair must not touch
+/// that: a model asked to fix the step would write values of its own into
+/// the flow file, which is the made-up data the person was not asked about.
+fn stopped_for_missing_data(err: &flowproof_agent::LocatedRecordError) -> bool {
+    let marker = flowproof_agent::author::INVENT_CONSENT_MARKER;
+    match &err.error {
+        flowproof_agent::RecordError::NeedsClarification(c) => c.reason.contains(marker),
+        other => other.to_string().contains(marker),
+    }
 }
 
 /// Load a flow spec and apply the same suite/values/identity context
@@ -1124,13 +1166,18 @@ fn cmd_record(spec_path: &Path, options: RecordOptions) -> Result<u8, String> {
         no_repair,
         repair_attempts,
         agent_conversation,
+        invent_data,
     } = options;
     // One budget, shared by both repair loops below.
     let mut budget = RepairBudget::new(repair_attempts);
-    let (spec, _env_overlay) = match load_prepared_spec(spec_path, &values) {
+    let (spec, env_overlay) = match load_prepared_spec(spec_path, &values) {
         Ok(prepared) => prepared,
         Err(message) => return setup_failure_result(message, json),
     };
+    // The model hears which values were supplied, by name, and makes none up
+    // unless the person said it may.
+    let _data_policy = DataPolicyGuard::set(env_overlay.names(), invent_data);
+    let _env_overlay = env_overlay;
     if let Err(message) = guard_launch_exec(&spec) {
         return setup_failure_result(message, json);
     }
@@ -1275,7 +1322,7 @@ fn cmd_record(spec_path: &Path, options: RecordOptions) -> Result<u8, String> {
             // that reuse cursor, so repair does not engage on top of it.
             // `--resume` does: each repair rerun replays the steps this
             // attempt got through, not the cursor it started from.
-            if !no_repair && !reuse {
+            if !no_repair && !reuse && !stopped_for_missing_data(&err) {
                 recording_progress("Checking recording failure");
                 match run_repair_loop(
                     spec_path,
@@ -1566,6 +1613,16 @@ fn run_repair_loop(
     };
 
     for attempt in (budget.used + 1)..=max {
+        // A run that stopped for data nothing supplies is the person's to
+        // answer, whichever run of the loop it was.
+        if stopped_for_missing_data(&err) {
+            let last_error = err.error.to_string();
+            return stop(
+                err,
+                attempts,
+                flowproof_agent::RepairOutcome::BudgetExhausted { last_error },
+            );
+        }
         budget.used = attempt;
         let ctx = flowproof_agent::diagnose(&err.error);
         let raw = match std::fs::read_to_string(spec_path) {
@@ -2518,6 +2575,11 @@ impl EnvOverlay {
                 .push((name.to_string(), std::env::var_os(name)));
         }
         std::env::set_var(name, value);
+    }
+
+    /// The names this overlay set, in the order they were first set.
+    fn names(&self) -> Vec<String> {
+        self.previous.iter().map(|(name, _)| name.clone()).collect()
     }
 }
 
@@ -5133,6 +5195,7 @@ where
             repair_attempts,
             agent_conversation,
             allow_exec,
+            invent_data,
         } => {
             if allow_exec {
                 allow_suite_exec();
@@ -5157,6 +5220,7 @@ where
                         no_repair,
                         repair_attempts,
                         agent_conversation,
+                        invent_data,
                     },
                 )
             })
