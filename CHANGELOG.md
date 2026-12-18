@@ -4,6 +4,10 @@ All notable changes to flowproof are recorded here. Versions follow the
 workspace version (Rust crates, the Python wheel, and the npm package move
 together).
 
+## 0.33.0
+
+- **An SAP GUI step that names its control by text now also records the control's scripting id.** `Click the "Sales" tab` used to record only the text it was given. A tool that finds SAP controls by id, such as Tosca, then had nothing to find the control by, and a tab can only be opened through the tab strip its id names. The recorder now adds the id the control had when the step ran as a second `sap-com` `native_id` rung, after the text, the way a web step found by its label gets its element's id (#907). Replay still tries the text first. The id is read straight after the step's fingerprint and reuses that screen walk, so recording is no slower. ([flowproof-desktop#579](https://github.com/automators-com/flowproof-desktop/issues/579))
+
 ## 0.32.0
 
 - **A recording uses the data you supplied, and asks before making any up.**
