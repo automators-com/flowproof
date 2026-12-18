@@ -4,6 +4,45 @@ All notable changes to flowproof are recorded here. Versions follow the
 workspace version (Rust crates, the Python wheel, and the npm package move
 together).
 
+## 0.32.0
+
+- **A recording uses the data you supplied, and asks before making any up.**
+  With an authoring model configured, a step that did not name its data, such
+  as "Fill in the registration form", was filled with values the model made up,
+  even when a values file held the real ones. The recording typed them as
+  literals, the checks that expected the supplied values failed, and nothing
+  said which values were whose (#943, #947).
+
+  The model is now told which values `--vars` and `--var` supply, by name and
+  never by value, and types a reference to one where it fits, so the trace
+  keeps `${NAME}` and replays with other rows. A step that needs data nothing
+  supplies stops the recording instead: the result names the missing fields,
+  and the repair loop leaves that step alone rather than write values of its
+  own into the flow. `flowproof record --invent-data` (`invent_data` on the
+  `flowproof_record` tool) lets the model make that data up, and the result
+  then lists what it made up as a warning on the step. The MCP server and the
+  `flowproof-flows` skill tell an agent to ask you before passing it, and to
+  stop and ask when a tool that should have supplied the data failed.
+
+  **This changes the default.** A flow that relied on made-up data now stops at
+  that step on its next `record` until you supply the data or pass
+  `--invent-data`. Replaying an existing trace is not affected. A project that
+  already has the skill keeps its old copy until `flowproof mcp install --force`
+  is run there.
+- **An SAP GUI recording says whether a field is shown as a link.** Tosca
+  finds an SAP field that is both a hotspot (SAP shows it as a link) and an
+  output field (it shows text and takes no input) as a `Link`, and any other
+  as a `TextBox`. The recording did not say which a field was, so the
+  desktop app's Tosca export typed every field as a `TextBox`, and a check
+  on a field such as a sales order's sold-to name could not be found. An SAP
+  GUI step's `observed.fingerprint` now carries `hotspot: true` and
+  `output_field: true` when they hold (flowproof-desktop#578). A page check (`page shows X`)
+  whose text one control held now also carries that control's fingerprint:
+  its type, name, label, screen and these two, so an exporter can check it
+  on its screen. Both are read for that one control only, so recording a
+  page check is no slower. Replay is unchanged; record a flow again to get
+  them.
+
 ## 0.31.0
 
 - **An SAP GUI recording says which screen each control is on.** A recorded
