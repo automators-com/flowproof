@@ -3659,6 +3659,7 @@ impl AppDriver for WebAppDriver {
             title: field("title"),
             app: field("app"),
             ui5_type: field("ui5_type"),
+            ..Default::default()
         }))
     }
 

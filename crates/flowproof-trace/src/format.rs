@@ -468,6 +468,16 @@ pub struct Fingerprint {
     /// like Tosca drive it as the tile's Button (#912). Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui5_type: Option<String>,
+    /// SAP GUI: the control is a hotspot, which SAP shows as a link a click
+    /// follows (`IsHotspot`). Absent (false) everywhere else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hotspot: bool,
+    /// SAP GUI: the control is an output field, which shows text and never
+    /// takes input (`IsOField`). Absent (false) everywhere else. Tools that
+    /// type SAP controls tell a link from a text box by this together with
+    /// `hotspot`: Tosca finds a field that is both as a `Link` (#578).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub output_field: bool,
 }
 
 /// The `repeat:` block a step was recorded inside. STRICTLY ADDITIVE, like

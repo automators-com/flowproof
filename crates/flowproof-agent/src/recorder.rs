@@ -5492,8 +5492,25 @@ fn record_steps<D: AppDriver, C: ModelClient>(
             }
             steps.push(step);
             if let Some(found) = found_in.take() {
+                // What that control is, as a target's fingerprint says: an
+                // exporter that checks one control at a time types it from
+                // this (an SAP output field that is a hotspot is a link to
+                // Tosca, #578) and places it on its screen by `title`.
+                let described = driver
+                    .fingerprint(&UiaSelector {
+                        automation_id: Some(found.id.clone()),
+                        ..Default::default()
+                    })
+                    .ok()
+                    .flatten()
+                    .and_then(|fingerprint| observed(fingerprint, &fingerprint_secrets))
+                    .and_then(|seen| seen.fingerprint);
                 if let Some(step) = steps.last_mut() {
-                    step.observed.get_or_insert_with(Default::default).found_in = Some(found);
+                    let evidence = step.observed.get_or_insert_with(Default::default);
+                    evidence.found_in = Some(found);
+                    if evidence.fingerprint.is_none() {
+                        evidence.fingerprint = described;
+                    }
                 }
             }
             if !selected_options.is_empty() {
@@ -9144,6 +9161,67 @@ steps:
             "a page check has no target to fingerprint"
         );
         assert!(!trace.contains("4711"), "a place, never what it showed");
+        std::fs::remove_file(&out).ok();
+    }
+
+    /// #578: a page check also records what its control is, as a target's
+    /// fingerprint would: an exporter types the control from this (Tosca
+    /// finds an SAP output field that is a hotspot as a Link) and places it
+    /// on its screen by `title`.
+    #[test]
+    fn a_page_check_describes_the_control_that_held_its_text() {
+        let spec = FlowSpec::parse(
+            "name: Found in\napp: web\nurl: https://example.test\nsteps:\n  \
+             - assert: page shows Company Bike World\n",
+        )
+        .expect("spec parses");
+        let id = "wnd[0]/usr/txtKUAGV-TXTPA";
+        let mut driver = MockAppDriver::new(&[id]);
+        driver.surface_parts = vec![flowproof_driver::SurfacePart {
+            id: id.into(),
+            kind: "GuiTextField".into(),
+            text: "Company Bike World, ATLANTA GA 30303, USA".into(),
+        }];
+        driver.texts.insert(
+            MockAppDriver::SURFACE.into(),
+            "Company Bike World, ATLANTA GA 30303, USA".into(),
+        );
+        driver.fingerprints.insert(
+            id.into(),
+            flowproof_trace::format::Fingerprint {
+                kind: Some("GuiTextField".into()),
+                name: Some("KUAGV-TXTPA".into()),
+                title: Some("Display Standard Order 314: Overview".into()),
+                hotspot: true,
+                output_field: true,
+                ..Default::default()
+            },
+        );
+        let out = std::env::temp_dir().join("flowproof-found-in-described.trace.jsonl");
+        record(&spec, &mut driver, &out).expect("records");
+        let trace = std::fs::read_to_string(&out).expect("trace written");
+        let step = trace
+            .lines()
+            .skip(1)
+            .find_map(|l| match TraceLine::parse(l).expect("line parses") {
+                TraceLine::Step(step) => Some(step),
+                TraceLine::Header(_) => None,
+            })
+            .expect("one step");
+        let observed = step.observed.expect("observed");
+        assert_eq!(observed.found_in.map(|f| f.id), Some(id.to_string()));
+        let fingerprint = observed.fingerprint.expect("the control is described");
+        assert_eq!(fingerprint.name.as_deref(), Some("KUAGV-TXTPA"));
+        assert_eq!(
+            fingerprint.title.as_deref(),
+            Some("Display Standard Order 314: Overview")
+        );
+        assert!(fingerprint.hotspot && fingerprint.output_field);
+        assert!(
+            trace.contains(r#""hotspot":true,"output_field":true"#),
+            "both are written: {trace}"
+        );
+        assert!(!trace.contains("ATLANTA"), "a place, never what it showed");
         std::fs::remove_file(&out).ok();
     }
 
