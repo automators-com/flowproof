@@ -336,7 +336,12 @@ already follows.
   active SAP window's caption), `app` (origin, or transaction code) and, on
   the web, `ui5_type` (the SAPUI5 control class, such as
   `sap.m.GenericTile`, when the target is that control's root element; a
-  dotted class name, nothing else), each capped at 80 characters. Labels, never values: a field that contains a
+  dotted class name, nothing else), each capped at 80 characters. On SAP GUI
+  it can also carry `hotspot: true` (the control is a hotspot, shown as a
+  link: `IsHotspot`) and `output_field: true` (an output field that never
+  takes input: `IsOField`); both are left out when false. Tosca finds an
+  SAP field that is both as a `Link` and any other as a `TextBox`, so an
+  exporter needs the pair (#578). Labels, never values: a field that contains a
   value one of the flow's `${VAR}` references resolves to is dropped at
   record time, not stored. The web adapter fills it for every target: a
   plain one, a table cell or scoped container's resolved element, and one
@@ -352,7 +357,10 @@ already follows.
   such as `GuiStatusbar`). It names a place, never what it showed. It is
   absent when X spanned controls or appeared in more than one, and on
   adapters that cannot attribute text to controls (only SAP GUI can today).
-  The check itself stays page-wide.
+  The check itself stays page-wide. Such a check also carries that control's
+  `fingerprint`, as a target's would, when the adapter can describe it: its
+  type, name, label, the screen it is on and, on SAP GUI, `hotspot` and
+  `output_field`.
   A step that picked from a dropdown can carry `selected_options`: the
   visible text of each option the step left selected, in the control's own
   order (`["3.000.000,00"]`). A flow may name an option by its `value`

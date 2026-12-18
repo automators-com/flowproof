@@ -494,6 +494,14 @@
           "maxLength": 80,
           "pattern": "^[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*$",
           "description": "Web: the SAPUI5 control class when the target is a UI5 control's root element, e.g. sap.m.GenericTile."
+        },
+        "hotspot": {
+          "type": "boolean",
+          "description": "SAP GUI: the control is a hotspot, shown as a link (IsHotspot). Absent when false."
+        },
+        "output_field": {
+          "type": "boolean",
+          "description": "SAP GUI: the control is an output field that never takes input (IsOField). Absent when false."
         }
       }
     },

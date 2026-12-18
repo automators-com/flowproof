@@ -42,6 +42,13 @@ pub struct SapElement {
     pub selected: Option<bool>,
     /// Screen rectangle, when known.
     pub rect: Option<PixelRect>,
+    /// A hotspot: SAP shows it as a link a click follows (`IsHotspot`).
+    /// Read only when the element is looked up by its id, never in a walk,
+    /// so a screen-wide walk costs no extra round trips; false otherwise.
+    pub hotspot: bool,
+    /// An output field, which shows text and never takes input
+    /// (`IsOField`). Read like `hotspot`.
+    pub output_field: bool,
 }
 
 impl SapElement {
@@ -405,6 +412,17 @@ impl<E: SapEngine> AppDriver for SapAppDriver<E> {
         let Some(element) = self.resolve(selector).ok().flatten() else {
             return Ok(None);
         };
+        // A target found by its text came from a walk, which leaves out
+        // whether it is a link; look it up by id for that.
+        let element = if selector.automation_id.is_some() {
+            element
+        } else {
+            self.engine
+                .find_by_id(&element.id)
+                .ok()
+                .flatten()
+                .unwrap_or(element)
+        };
         let filled = |text: &str| {
             Some(SapElement::without_required_marker(text).to_string()).filter(|t| !t.is_empty())
         };
@@ -435,6 +453,8 @@ impl<E: SapEngine> AppDriver for SapAppDriver<E> {
             title,
             app,
             ui5_type: None,
+            hotspot: element.hotspot,
+            output_field: element.output_field,
         }))
     }
 
@@ -713,7 +733,17 @@ pub mod fake {
         }
 
         fn walk(&mut self) -> Result<Vec<SapElement>, DriverError> {
-            Ok(self.elements.clone())
+            // The real walk does not read these; only a lookup by id does.
+            Ok(self
+                .elements
+                .iter()
+                .cloned()
+                .map(|e| SapElement {
+                    hotspot: false,
+                    output_field: false,
+                    ..e
+                })
+                .collect())
         }
 
         fn set_text(&mut self, id: &str, text: &str) -> Result<(), DriverError> {
@@ -1006,6 +1036,8 @@ pub mod com {
                 changeable: element.get_bool("Changeable").unwrap_or(false),
                 selected: element.get_bool("Selected"),
                 rect,
+                hotspot: false,
+                output_field: false,
             }
         }
 
@@ -1492,7 +1524,14 @@ pub mod com {
         }
 
         fn find_by_id(&mut self, id: &str) -> Result<Option<SapElement>, DriverError> {
-            Ok(self.find_disp(id)?.as_ref().map(Self::element_info))
+            // Two more round trips for the one element, which the walk
+            // skips: only a lookup by id (a step's target, a page check's
+            // control) needs to say whether the element is a link (#578).
+            Ok(self.find_disp(id)?.as_ref().map(|element| SapElement {
+                hotspot: element.get_bool("IsHotspot").unwrap_or(false),
+                output_field: element.get_bool("IsOField").unwrap_or(false),
+                ..Self::element_info(element)
+            }))
         }
 
         fn walk(&mut self) -> Result<Vec<SapElement>, DriverError> {
@@ -1764,6 +1803,59 @@ mod tests {
                 .expect("the driver answers"),
             None
         );
+    }
+
+    /// #578: a fingerprint says whether the control is a hotspot and an
+    /// output field, which Tosca needs to find it as a Link or a TextBox.
+    /// A control found by its text came from a walk, which does not read
+    /// these, so it is looked up by its id for them.
+    #[test]
+    fn a_fingerprint_says_whether_the_control_is_a_link_and_an_output_field() {
+        let mut elements = order_screen();
+        elements.extend([
+            SapElement {
+                id: "wnd[0]/usr/txtKUAGV-TXTPA".into(),
+                kind: "GuiTextField".into(),
+                name: "KUAGV-TXTPA".into(),
+                text: "Company Bike World".into(),
+                hotspot: true,
+                output_field: true,
+                ..Default::default()
+            },
+            SapElement {
+                id: "wnd[0]/usr/txtVBKD-BSTKD".into(),
+                kind: "GuiTextField".into(),
+                name: "VBKD-BSTKD".into(),
+                tooltip: "Customer Reference".into(),
+                hotspot: true,
+                ..Default::default()
+            },
+        ]);
+        let mut d = SapAppDriver::with_engine(FakeEngine::with_elements(elements));
+        let by_id = |id: &str| UiaSelector {
+            automation_id: Some(id.into()),
+            ..Default::default()
+        };
+        let name = d
+            .fingerprint(&by_id("wnd[0]/usr/txtKUAGV-TXTPA"))
+            .expect("the driver answers")
+            .expect("on screen");
+        assert!(name.hotspot && name.output_field);
+        let reference = d
+            .fingerprint(&UiaSelector {
+                name: Some("Customer Reference".into()),
+                ..Default::default()
+            })
+            .expect("the driver answers")
+            .expect("found by its label");
+        assert_eq!(reference.name.as_deref(), Some("VBKD-BSTKD"));
+        assert!(reference.hotspot, "read by id although found in a walk");
+        assert!(!reference.output_field);
+        let plain = d
+            .fingerprint(&by_id("wnd[0]/usr/ctxtVBAK-AUART"))
+            .expect("the driver answers")
+            .expect("on screen");
+        assert!(!plain.hotspot && !plain.output_field);
     }
 
     #[test]
