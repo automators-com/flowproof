@@ -580,20 +580,30 @@ fn enrich_a11y_hint(step: &mut Step, hints: &flowproof_driver::A11yHints) {
 /// did; this one is reached only when all of them miss, and then the run is
 /// degraded as for any later rung. Reuse reads the first non-a11y rung, so
 /// it is unaffected too. A value carrying a resolved secret is not stored.
-fn enrich_native_hint(step: &mut Step, css: &str, secrets: &[String]) {
+fn enrich_native_hint(step: &mut Step, native: &str, secrets: &[String]) {
     if step
         .selectors
         .iter()
         .any(|s| s.tier == SelectorTier::NativeId)
-        || secrets.iter().any(|s| css.contains(s.as_str()))
+        || secrets.iter().any(|s| native.contains(s.as_str()))
     {
         return;
     }
+    // On SAP GUI the hint is the control's scripting id, the native rung a
+    // step given by id records (`selectors_for`); elsewhere it is CSS.
+    let sap = step
+        .selectors
+        .iter()
+        .any(|s| s.provenance == flowproof_trace::format::Adapter::SapCom);
     let mut payload = serde_json::Map::new();
-    payload.insert("css".into(), css.into());
+    payload.insert((if sap { "id" } else { "css" }).into(), native.into());
     step.selectors.push(Selector {
         tier: SelectorTier::NativeId,
-        provenance: flowproof_trace::format::Adapter::Web,
+        provenance: if sap {
+            flowproof_trace::format::Adapter::SapCom
+        } else {
+            flowproof_trace::format::Adapter::Web
+        },
         confidence: Some(0.9),
         payload,
     });
@@ -8361,6 +8371,34 @@ steps:
         assert_eq!(step.selectors.len(), before);
         enrich_native_hint(&mut step, "#account", &["alice@example.test".into()]);
         assert_eq!(step.selectors.len(), before + 1);
+    }
+
+    /// On SAP GUI the native hint is the control's scripting id, recorded
+    /// as the `sap-com` rung a step given by id has (desktop#579).
+    #[test]
+    fn an_sap_native_hint_is_recorded_as_the_scripting_id() {
+        let click = ResolvedAction::Press {
+            target: Target::text("Sales"),
+            label: "Click the Sales tab".into(),
+            dialog: None,
+        };
+        let mut step = step_for(1, "Click the \"Sales\" tab", "sap", &click);
+        assert!(step
+            .selectors
+            .iter()
+            .all(|s| s.provenance == flowproof_trace::format::Adapter::SapCom));
+        let tab = "wnd[0]/usr/tabsTAXI_TABSTRIP_OVERVIEW/tabpT\\01";
+        enrich_native_hint(&mut step, tab, &[]);
+        let native = step
+            .selectors
+            .iter()
+            .find(|s| s.tier == SelectorTier::NativeId)
+            .expect("a native rung");
+        assert_eq!(native.provenance, flowproof_trace::format::Adapter::SapCom);
+        assert_eq!(native.payload.get("id").and_then(|v| v.as_str()), Some(tab));
+        assert!(!native.payload.contains_key("css"));
+        // The text the step named stays its first rung.
+        assert_eq!(step.selectors[0].tier, SelectorTier::TextAnchor);
     }
 
     #[test]

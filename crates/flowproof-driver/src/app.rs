@@ -650,9 +650,10 @@ pub trait AppDriver {
     /// selector (the element's DOM `id`, else its `name`) that matches that
     /// element and no other on the page (#907). Exporters to tools that
     /// address controls technically need it, and a target the rules
-    /// resolved by its label carries none otherwise. Web-only and
-    /// best-effort like `a11y_hint`: `Ok(None)` when the element has no
-    /// unique, stable-looking id or name.
+    /// resolved by its label carries none otherwise. On SAP GUI it is the
+    /// control's scripting id (flowproof-desktop#579). Best-effort like
+    /// `a11y_hint`: `Ok(None)` when the element has no unique,
+    /// stable-looking id or name.
     fn native_hint(&mut self, _selector: &UiaSelector) -> Result<Option<String>, DriverError> {
         Ok(None)
     }

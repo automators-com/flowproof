@@ -241,13 +241,23 @@ pub struct SapAppDriver<E: SapEngine> {
     /// Staged before `launch`, like a web flow's session state. `None` =
     /// the historical behaviour: the environment pair, any open session.
     credentials: Option<LoginCredentials>,
+    /// The scripting id `fingerprint` just found for a target named by its
+    /// text, so `native_hint` asked straight after it for the same target
+    /// doesn't walk the whole screen again (a walk takes many seconds).
+    last_found: Option<(String, std::time::Instant, String)>,
 }
+
+/// How long a target found by its text is taken to still be the same
+/// control. The recorder asks for its fingerprint and its id back to back,
+/// before the action runs.
+const LAST_FOUND_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl<E: SapEngine> SapAppDriver<E> {
     pub fn with_engine(engine: E) -> Self {
         Self {
             engine,
             credentials: None,
+            last_found: None,
         }
     }
 
@@ -417,6 +427,11 @@ impl<E: SapEngine> AppDriver for SapAppDriver<E> {
         let element = if selector.automation_id.is_some() {
             element
         } else {
+            self.last_found = Some((
+                selector.to_string(),
+                std::time::Instant::now(),
+                element.id.clone(),
+            ));
             self.engine
                 .find_by_id(&element.id)
                 .ok()
@@ -456,6 +471,32 @@ impl<E: SapEngine> AppDriver for SapAppDriver<E> {
             hotspot: element.hotspot,
             output_field: element.output_field,
         }))
+    }
+
+    /// The scripting id of a target the step named by its text
+    /// (`Click the "Sales" tab`), so the step also records the control
+    /// itself: an exporter to a tool that finds SAP controls by id, such as
+    /// Tosca, has nothing to go on otherwise, and a tab is opened through
+    /// the strip its id names (flowproof-desktop#579). `None` for a target
+    /// already given by its id, which the step records as it is.
+    fn native_hint(&mut self, selector: &UiaSelector) -> Result<Option<String>, DriverError> {
+        if selector.automation_id.is_some() {
+            return Ok(None);
+        }
+        let key = selector.to_string();
+        if let Some((_, _, id)) = self
+            .last_found
+            .take()
+            .filter(|(found, at, _)| *found == key && at.elapsed() < LAST_FOUND_FOR)
+        {
+            return Ok(Some(id));
+        }
+        Ok(self
+            .resolve(selector)
+            .ok()
+            .flatten()
+            .map(|element| element.id)
+            .filter(|id| !id.is_empty()))
     }
 
     fn invoke(&mut self, selector: &UiaSelector) -> Result<(), DriverError> {
@@ -677,6 +718,8 @@ pub mod fake {
         pub presented: u32,
         /// Make `present_window` fail, as a refused foreground would.
         pub refuse_present: bool,
+        /// How many times the whole screen was walked: the slow read.
+        pub walks: u32,
     }
 
     impl FakeEngine {
@@ -733,6 +776,7 @@ pub mod fake {
         }
 
         fn walk(&mut self) -> Result<Vec<SapElement>, DriverError> {
+            self.walks += 1;
             // The real walk does not read these; only a lookup by id does.
             Ok(self
                 .elements
@@ -1908,6 +1952,52 @@ mod tests {
                 .expect("reads"),
             "ZOR"
         );
+    }
+
+    /// A tab the step names by its caption also records its scripting id,
+    /// which an exporter needs to open it on its strip (desktop#579). The
+    /// recorder asks for it straight after the fingerprint, and that answer
+    /// doesn't walk the screen a second time.
+    #[test]
+    fn a_target_found_by_its_text_gives_its_scripting_id_as_a_native_hint() {
+        let mut elements = order_screen();
+        elements.push(SapElement {
+            id: "wnd[0]/usr/tabsTAXI_TABSTRIP_OVERVIEW/tabpT\\01".into(),
+            kind: "GuiTab".into(),
+            name: "T\\01".into(),
+            text: "Sales".into(),
+            ..Default::default()
+        });
+        let mut d = SapAppDriver::with_engine(FakeEngine::with_elements(elements));
+        let sales = UiaSelector {
+            name: Some("Sales".into()),
+            ..Default::default()
+        };
+        let tab = "wnd[0]/usr/tabsTAXI_TABSTRIP_OVERVIEW/tabpT\\01";
+        d.fingerprint(&sales).expect("the driver answers");
+        let walks = d.engine.walks;
+        assert_eq!(
+            d.native_hint(&sales).expect("answers").as_deref(),
+            Some(tab)
+        );
+        assert_eq!(d.engine.walks, walks, "the fingerprint's walk is reused");
+        // Asked on its own, it walks to find the control.
+        assert_eq!(
+            d.native_hint(&sales).expect("answers").as_deref(),
+            Some(tab)
+        );
+        assert_eq!(d.engine.walks, walks + 1);
+        // A target given by its id already records it.
+        let by_id = UiaSelector {
+            automation_id: Some(tab.into()),
+            ..Default::default()
+        };
+        assert_eq!(d.native_hint(&by_id).expect("answers"), None);
+        let nothing = UiaSelector {
+            name: Some("No such caption".into()),
+            ..Default::default()
+        };
+        assert_eq!(d.native_hint(&nothing).expect("answers"), None);
     }
 
     #[test]
