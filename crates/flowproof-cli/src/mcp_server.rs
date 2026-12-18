@@ -26,8 +26,11 @@ const INSTRUCTIONS: &str = "flowproof records, replays and repairs end-to-end fl
 A failing flow is a result to read, not an error. Credentials and the authoring model are \
 set by a human with `flowproof config`; no tool here changes configuration, so stop and \
 ask rather than work around a missing value. A step that enters data names it as \
-`${VAR}`, with the values in the file passed as `vars`: a step that leaves its data unnamed \
-can be recorded with values the authoring model made up. Paths are relative to the folder \
+`${VAR}`, with the values in the file passed as `vars`. A recording never makes up data on \
+its own: a step that needs a value nothing supplies comes back naming it, and `invent_data` \
+is passed only after the person chose made-up data over supplying it. If a tool that should \
+supply test data fails, say so and ask; never substitute values of your own. Paths are \
+relative to the folder \
 this server runs in: pass `cwd`, the project's folder, when that is not the project (the \
 Claude desktop app starts local servers in /).";
 

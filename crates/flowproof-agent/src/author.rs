@@ -61,9 +61,9 @@ holds now (`value`, `checked`), whether the page demands it (`required`), the \
 constraint the page states in its own words (`rule` - obey it, it is what the \
 application will enforce), whether the page has already REJECTED what it holds \
 (`invalid` - correct every one of those), and, for a dropdown, its exact `options` - \
-choose an option verbatim from that list. Invent \
-plausible, valid data for fields the step leaves unspecified, and leave a field alone \
-when it already holds a value the step does not contradict.
+choose an option verbatim from that list. For a field \
+the step gives no value for, follow the DATA RULE in the user message, and leave a field \
+alone when it already holds a value the step does not contradict.
 - If the step's goal cannot be reached without data the screen requires first - a \
 submit button behind mandatory fields - include the actions that supply it, then the \
 action that reaches the goal.
@@ -153,6 +153,226 @@ impl CaptureAmbiguity {
     }
 }
 
+/// Where a recording's business data may come from.
+///
+/// A step can need a value it does not give ("Fill in the registration
+/// form"). The person may have supplied values for the flow (a values file,
+/// `--var`), and the model is told their NAMES so it types a reference to
+/// one rather than a value of its own. What is left is data nothing
+/// supplies, and whether the model may make that up is the person's call,
+/// not the model's: a made-up value is recorded as a literal, the checks
+/// that expect the supplied one then fail, and nothing in the recording says
+/// which values were whose (#943, #947).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataPolicy {
+    /// Names of the business values supplied for this flow. Names only: a
+    /// value never reaches the model.
+    pub variables: Vec<String>,
+    /// The person agreed that the model may make up a value the step does
+    /// not give and nothing supplies.
+    pub invent: bool,
+}
+
+impl Default for DataPolicy {
+    /// What authoring did before there was a policy: nothing supplied, and
+    /// the model fills in what a step leaves open. `flowproof record` sets
+    /// its own, which asks first.
+    fn default() -> Self {
+        Self {
+            variables: Vec::new(),
+            invent: true,
+        }
+    }
+}
+
+static DATA_POLICY: std::sync::RwLock<Option<DataPolicy>> = std::sync::RwLock::new(None);
+
+/// Set the data policy for the recordings this process makes, and return the
+/// one it replaces so a caller can put it back.
+pub fn set_data_policy(policy: DataPolicy) -> DataPolicy {
+    let mut current = DATA_POLICY
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    current.replace(policy).unwrap_or_default()
+}
+
+/// The data policy in force.
+pub fn data_policy() -> DataPolicy {
+    DATA_POLICY
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .unwrap_or_default()
+}
+
+/// Machine-readable reason emitted when a step needs data that nothing
+/// supplies and the person has not agreed to the model making it up.
+/// Serialized as the `AgentError::Authoring` reason, like
+/// [`CaptureAmbiguity`], so the recorder can say it in words.
+pub const DATA_NOT_SUPPLIED_KIND: &str = "data_not_supplied";
+
+/// The words every refusal to make up data carries, so a caller that only
+/// sees the message (the MCP server reading the CLI's output) can tell this
+/// refusal from any other and ask the person.
+pub const INVENT_CONSENT_MARKER: &str = "without consent to make up data";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataNotSupplied {
+    pub kind: String,
+    /// The fields the step gives no value for, as the screen names them.
+    pub fields: Vec<String>,
+}
+
+impl DataNotSupplied {
+    fn new(fields: Vec<String>) -> Self {
+        let mut named: Vec<String> = Vec::new();
+        for field in fields {
+            let field = field.trim().to_string();
+            if !field.is_empty() && !named.contains(&field) {
+                named.push(field);
+            }
+        }
+        Self {
+            kind: DATA_NOT_SUPPLIED_KIND.into(),
+            fields: named,
+        }
+    }
+
+    fn reason(&self) -> String {
+        serde_json::to_string(self).expect("missing data always serializes")
+    }
+
+    /// The refusal as a person reads it.
+    pub fn message(&self) -> String {
+        let fields = if self.fields.is_empty() {
+            "a value the step does not give".to_string()
+        } else {
+            self.fields.join(", ")
+        };
+        format!(
+            "this step needs data that nothing supplies: {fields}. Nothing was typed for it: \
+             flowproof does not record a value the model made up {INVENT_CONSENT_MARKER}. \
+             Either supply the data (name it in the step as ${{NAME}} and put the value in a \
+             values file passed with --vars, or pass --var NAME=value), or record again with \
+             --invent-data to let the model make it up; the result then lists what it made up."
+        )
+    }
+}
+
+/// An authoring failure's reason as a person reads it: the refusal to make
+/// up data in words, anything else as it is.
+pub fn readable_reason(reason: &str) -> String {
+    serde_json::from_str::<DataNotSupplied>(reason)
+        .ok()
+        .filter(|missing| missing.kind == DATA_NOT_SUPPLIED_KIND)
+        .map_or_else(|| reason.to_string(), |missing| missing.message())
+}
+
+/// The values these actions type that the step's wording does not give and
+/// that are not references: what the model made up, for the record of a
+/// recording the person allowed it in. Empty unless a policy that allows it
+/// is in force.
+pub(crate) fn made_up_values(intent: &str, actions: &[ResolvedAction]) -> Vec<String> {
+    let policy = data_policy();
+    if policy == DataPolicy::default() || !policy.invent {
+        return Vec::new();
+    }
+    let mut values: Vec<String> = Vec::new();
+    for action in actions {
+        if let ResolvedAction::TypeText { text, .. } = action {
+            if !flowproof_trace::secret::has_refs(text)
+                && !step_gives(intent, text)
+                && !values.contains(text)
+            {
+                values.push(text.clone());
+            }
+        }
+    }
+    values
+}
+
+/// The data rule of one authoring request, for the user message.
+fn data_rule(policy: &DataPolicy) -> String {
+    let names = serde_json::to_string(&policy.variables).expect("variable names serialize");
+    let supplied = format!(
+        "DATA RULE: the person supplied these values for this flow, by name: {names}. When the \
+         step needs a value it does not give and one of these fits the field, type that value's \
+         reference, written ${{NAME}}, as the `text` of type_text (for example \
+         {{\"action\":\"type_text\",\"target\":\"<target>\",\"text\":\"${{FIRST_NAME}}\"}}). \
+         flowproof fills it in when it types, so never guess what a supplied value holds, and \
+         never reference a name that is not in that list or in the step."
+    );
+    if policy.invent {
+        format!(
+            "{supplied} Only for a field no supplied value fits may you invent plausible, valid \
+             data."
+        )
+    } else {
+        format!(
+            "{supplied} Do NOT invent data: the person has not agreed to it. If the step needs \
+             a value it does not give and no supplied value fits, author nothing and reply with \
+             exactly {{\"action\":\"data_not_supplied\",\"fields\":[\"<the label of each \
+             such field>\"]}}. Choosing an option the step names from a dropdown, and typing \
+             text the step itself gives, are not inventing."
+        )
+    }
+}
+
+/// Whether the step's own wording gives `text`: the text appears in it,
+/// whatever its case and spacing.
+fn step_gives(intent: &str, text: &str) -> bool {
+    let squash = |value: &str| {
+        value
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let text = squash(text);
+    text.is_empty() || squash(intent).contains(&text)
+}
+
+/// Why typed `text` may not be recorded under `policy`, if it may not: a
+/// reference to a value nobody supplied, or a literal the step does not give
+/// while the person has not agreed to made-up data. `field` is what the
+/// screen calls the field.
+fn refused_text(
+    policy: &DataPolicy,
+    intent: &str,
+    field: &str,
+    text: &str,
+) -> Option<GroundingError> {
+    // With no policy set, authoring is as it was before there was one.
+    if *policy == DataPolicy::default() {
+        return None;
+    }
+    let references = flowproof_trace::secret::ref_names(text);
+    if !references.is_empty() {
+        let unknown: Vec<&str> = references
+            .into_iter()
+            .filter(|name| {
+                !name.starts_with("captured.")
+                    && !policy.variables.iter().any(|known| known == name)
+                    && !flowproof_trace::secret::ref_names(intent).contains(name)
+            })
+            .collect();
+        return (!unknown.is_empty()).then(|| {
+            GroundingError::Rejected(format!(
+                "'{text}' references {}, which is not a supplied value. The supplied values \
+                 are {}; reference one of those, or a name the step itself uses",
+                unknown.join(", "),
+                serde_json::to_string(&policy.variables).expect("variable names serialize")
+            ))
+        });
+    }
+    if policy.invent || step_gives(intent, text) {
+        return None;
+    }
+    Some(GroundingError::Invented {
+        field: field.to_string(),
+    })
+}
+
 /// What the model must return. `target_css` is accepted as a legacy alias
 /// for `target` so replies shaped for the old web-only contract still parse.
 #[derive(Debug, Deserialize)]
@@ -196,6 +416,9 @@ struct AuthoredAction {
     to_px: Option<u32>,
     #[serde(default)]
     key: Option<String>,
+    /// Only for `data_not_supplied`: the fields the step gives no value for.
+    #[serde(default)]
+    fields: Option<Vec<String>>,
 }
 
 /// Context for authoring one step.
@@ -255,7 +478,9 @@ fn user_prompt(ctx: &AuthorContext<'_>) -> String {
     format!(
         "Flow: {name}\nApp: {app}{url}{today}\nSteps already performed: {prior}\n\
          Remembered captures in scope: {captures}\n\
+         {data}\n\
          Current step to perform: {intent}{page}{standing}{blank}\n\nInteractable elements:\n{scene}",
+        data = data_rule(&data_policy()),
         name = ctx.flow_name,
         app = ctx.app,
         url = ctx.url.map(|u| format!(" ({u})")).unwrap_or_default(),
@@ -405,6 +630,16 @@ enum GroundingError {
     /// the PREVIOUS step's work disputed by the page. Carries the page's own
     /// words, which are the evidence a person needs to judge it.
     PreviousStepIncomplete(String),
+    /// The model reported that the step needs data nothing supplies, and the
+    /// person has not agreed to made-up data. Not retried: the model has
+    /// said what is missing, and only the person can supply it or agree.
+    DataNotSupplied(DataNotSupplied),
+    /// The model typed a value the step does not give while the person has
+    /// not agreed to made-up data. Challenged once, so a model that
+    /// overlooked a supplied value can use it.
+    Invented {
+        field: String,
+    },
 }
 
 impl From<&str> for GroundingError {
@@ -428,6 +663,15 @@ impl std::fmt::Display for GroundingError {
             Self::PreviousStepIncomplete(evidence) => write!(
                 f,
                 "the previous step left a problem behind; the page reports: {evidence}"
+            ),
+            Self::DataNotSupplied(missing) => f.write_str(&missing.reason()),
+            Self::Invented { field } => write!(
+                f,
+                "the step gives no value for {field}, and the person has not agreed to \
+                 made-up data. If a supplied value fits that field, type its reference \
+                 (${{NAME}}); otherwise reply with exactly \
+                 {{\"action\":\"data_not_supplied\",\"fields\":[\"{field}\"]}} and no \
+                 other action"
             ),
         }
     }
@@ -757,6 +1001,18 @@ fn ground_one(
     // previous step, not an action, and it names no element. Resolving a
     // target first would reject it as an empty selector and lose the very
     // evidence it was sent to deliver.
+    if authored.action == "data_not_supplied" {
+        if data_policy().invent {
+            return Err(GroundingError::Rejected(
+                "data_not_supplied is not a reply for this recording: invent plausible, valid \
+                 data for a field no supplied value fits"
+                    .into(),
+            ));
+        }
+        return Err(GroundingError::DataNotSupplied(DataNotSupplied::new(
+            authored.fields.unwrap_or_default(),
+        )));
+    }
     if authored.action == "previous_step_incomplete" {
         return Err(GroundingError::PreviousStepIncomplete(
             authored
@@ -805,6 +1061,11 @@ fn ground_one(
         let actionable = scene_actionable_targets(scene);
         for action in &actions {
             validate_rule_action(action, scene, targets, &actionable, captures)?;
+            if let ResolvedAction::TypeText { text, .. } = action {
+                if let Some(refusal) = refused_text(&data_policy(), intent, "a field", text) {
+                    return Err(refusal);
+                }
+            }
         }
         return Ok(actions);
     }
@@ -976,6 +1237,13 @@ fn ground_one(
             }
             if !scene_token_is_actionable(scene, token) {
                 return Err("type_text target is readable but not actionable".into());
+            }
+            // Whose value this is comes before whether the page will take it.
+            let field = scene_label(scene, token)
+                .filter(|label| !label.trim().is_empty())
+                .unwrap_or_else(|| token.to_string());
+            if let Some(refusal) = refused_text(&data_policy(), intent, &field, &text) {
+                return Err(refusal);
             }
             // The page states what it will take. A value outside that is
             // CHALLENGED once - before a keystroke reaches the browser, and
@@ -1240,6 +1508,10 @@ pub fn author_remainder<C: ModelClient>(
     let mut challenged: std::collections::BTreeSet<(String, String)> =
         std::collections::BTreeSet::new();
     let mut last_error = String::new();
+    // Set when the attempt just made was refused as made-up data, so a
+    // model that insists ends the step with that reason, in the person's
+    // words, rather than with the correction it was sent.
+    let mut made_up: Option<DataNotSupplied>;
     for attempt in 0..2 {
         let user = if attempt == 0 {
             prompt.clone()
@@ -1249,6 +1521,7 @@ pub fn author_remainder<C: ModelClient>(
                  Reply again with ONLY the corrected JSON array."
             )
         };
+        made_up = None;
         let reply = client.complete(SYSTEM_PROMPT, &user)?;
         if is_step_complete(&reply) {
             return Ok(Remainder::Complete);
@@ -1279,7 +1552,28 @@ pub fn author_remainder<C: ModelClient>(
                     reason: ambiguity.reason(),
                 })
             }
+            Err(GroundingError::DataNotSupplied(missing)) => {
+                return Err(AgentError::Authoring {
+                    step: ctx.intent.to_string(),
+                    reason: missing.reason(),
+                })
+            }
+            Err(GroundingError::Invented { field }) => {
+                last_error = GroundingError::Invented {
+                    field: field.clone(),
+                }
+                .to_string();
+                made_up = Some(DataNotSupplied::new(vec![field]));
+            }
             Err(reason) => last_error = reason.to_string(),
+        }
+        if attempt == 1 {
+            if let Some(missing) = made_up {
+                return Err(AgentError::Authoring {
+                    step: ctx.intent.to_string(),
+                    reason: missing.reason(),
+                });
+            }
         }
     }
     Err(AgentError::Authoring {
@@ -1471,9 +1765,14 @@ fn author_steps_inner<C: ModelClient>(
     // A first click past the step's named target is challenged once; the
     // reply after that is taken as the model's considered answer.
     let mut detour_challenged = false;
+    // Set when the attempt just made was refused as made-up data, so a
+    // model that insists ends the step with that reason, in the person's
+    // words, rather than with the correction it was sent.
+    let mut made_up: Option<DataNotSupplied> = None;
     while attempt < attempts {
         let first = attempt == 0;
         attempt += 1;
+        made_up = None;
         let user = if first {
             prompt.clone()
         } else if let Some((grounded, total)) = kept {
@@ -1525,6 +1824,22 @@ fn author_steps_inner<C: ModelClient>(
                     reason: ambiguity.reason(),
                 })
             }
+            // The model has said what is missing; only the person can supply
+            // it or agree to made-up data.
+            Err(GroundingError::DataNotSupplied(missing)) => {
+                return Err(AgentError::Authoring {
+                    step: ctx.intent.to_string(),
+                    reason: missing.reason(),
+                })
+            }
+            Err(GroundingError::Invented { field }) => {
+                last_error = GroundingError::Invented {
+                    field: field.clone(),
+                }
+                .to_string();
+                kept = None;
+                made_up = Some(DataNotSupplied::new(vec![field]));
+            }
             // Retrying would only ask the same question of the same screen.
             // This is a report about the step BEFORE this one, and the
             // recorder has to hear it intact.
@@ -1571,7 +1886,7 @@ fn author_steps_inner<C: ModelClient>(
     }
     Err(AgentError::Authoring {
         step: ctx.intent.to_string(),
-        reason: last_error,
+        reason: made_up.map_or(last_error, |missing| missing.reason()),
     })
 }
 
@@ -1816,6 +2131,126 @@ mod tests {
             scene: SCENE,
             captures: &[],
         }
+    }
+
+    fn asks_first(variables: &[&str]) -> DataPolicy {
+        DataPolicy {
+            variables: variables.iter().map(|name| name.to_string()).collect(),
+            invent: false,
+        }
+    }
+
+    /// The model hears which values were supplied, by name, and how to type
+    /// one; whether it may make up the rest is the person's call (#943).
+    #[test]
+    fn the_data_rule_names_supplied_values_and_says_whether_to_invent() {
+        let asking = data_rule(&asks_first(&["FIRST_NAME", "LAST_NAME"]));
+        assert!(
+            asking.contains(r#"by name: ["FIRST_NAME","LAST_NAME"]"#),
+            "{asking}"
+        );
+        assert!(asking.contains("written ${NAME}"), "{asking}");
+        assert!(asking.contains("Do NOT invent data"), "{asking}");
+        assert!(
+            asking.contains(r#"{"action":"data_not_supplied","fields":["#),
+            "{asking}"
+        );
+
+        let allowed = data_rule(&DataPolicy {
+            variables: vec!["FIRST_NAME".into()],
+            invent: true,
+        });
+        assert!(allowed.contains(r#"by name: ["FIRST_NAME"]"#), "{allowed}");
+        assert!(
+            allowed.contains("may you invent plausible, valid data"),
+            "{allowed}"
+        );
+        assert!(!allowed.contains("data_not_supplied"), "{allowed}");
+        // The system prompt no longer tells the model to invent on its own.
+        assert!(!SYSTEM_PROMPT.contains("Invent plausible"));
+        assert!(SYSTEM_PROMPT.contains("follow the DATA RULE in the user message"));
+    }
+
+    #[test]
+    fn a_step_gives_a_value_it_words_whatever_the_case_and_spacing() {
+        assert!(step_gives(
+            "Type Ada  Lovelace into the name field",
+            "ada lovelace"
+        ));
+        assert!(step_gives("Search for W-12345", "W-12345"));
+        assert!(!step_gives("Fill in the registration form", "Amara"));
+    }
+
+    /// A value the step does not give is refused unless the person agreed
+    /// to made-up data; a supplied value's reference is always fine, and a
+    /// reference to a name nobody supplied is not.
+    #[test]
+    fn typed_text_is_refused_when_it_is_neither_given_nor_supplied() {
+        let policy = asks_first(&["FIRST_NAME"]);
+        let step = "Fill in the registration form";
+        assert!(matches!(
+            refused_text(&policy, step, "First name", "Amara"),
+            Some(GroundingError::Invented { field }) if field == "First name"
+        ));
+        assert!(refused_text(&policy, step, "First name", "${FIRST_NAME}").is_none());
+        assert!(
+            refused_text(&policy, "Type Ada into the first name", "First name", "Ada").is_none()
+        );
+        let unknown = refused_text(&policy, step, "Last name", "${LAST_NAME}");
+        assert!(
+            matches!(&unknown, Some(GroundingError::Rejected(reason))
+                if reason.contains("LAST_NAME") && reason.contains(r#"["FIRST_NAME"]"#)),
+            "{unknown:?}"
+        );
+        // A name the step itself uses needs no supplying here.
+        assert!(refused_text(
+            &policy,
+            "Type ${USER} into the user field",
+            "User",
+            "${USER}"
+        )
+        .is_none());
+        // The person agreed: the model may fill in what nothing supplies.
+        let agreed = DataPolicy {
+            variables: vec!["FIRST_NAME".into()],
+            invent: true,
+        };
+        assert!(refused_text(&agreed, step, "First name", "Amara").is_none());
+        // No policy set: authoring is as it was.
+        assert!(refused_text(&DataPolicy::default(), step, "First name", "Amara").is_none());
+        assert!(refused_text(&DataPolicy::default(), step, "First name", "${ANY}").is_none());
+    }
+
+    /// The refusal a person reads names the fields, says nothing was made
+    /// up, and carries the words the MCP server looks for.
+    #[test]
+    fn missing_data_reads_as_a_question_for_the_person() {
+        let missing = DataNotSupplied::new(vec![
+            "First name".into(),
+            " Last name ".into(),
+            "First name".into(),
+            String::new(),
+        ]);
+        assert_eq!(missing.fields, ["First name", "Last name"]);
+        let message = readable_reason(&missing.reason());
+        assert!(
+            message.contains("needs data that nothing supplies: First name, Last name"),
+            "{message}"
+        );
+        assert!(message.contains(INVENT_CONSENT_MARKER), "{message}");
+        assert!(message.contains("--invent-data"), "{message}");
+        assert!(message.contains("${NAME}"), "{message}");
+        // Any other reason is left as it is.
+        assert_eq!(readable_reason("no element matches"), "no element matches");
+        // The correction the model is sent names the reply that ends the step.
+        let correction = GroundingError::Invented {
+            field: "First name".into(),
+        }
+        .to_string();
+        assert!(
+            correction.contains(r#"{"action":"data_not_supplied","fields":["First name"]}"#),
+            "{correction}"
+        );
     }
 
     #[test]

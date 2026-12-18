@@ -157,6 +157,18 @@ is advice, not enforcement. A flow that asserts `assert_no_secret_leak` keeps
 no checkpoint and so no history. The note cannot widen what repair may do:
 `apply_patch` still refuses any change to an `assert` step.
 
+**The names of supplied values (`record`)**: when a recording authors a step
+with a model, the prompt lists the names of the business values supplied for
+the flow: the keys of the values file (`<flow>.values.yaml` or `--vars`) and
+of each `--var` (`DataPolicy` and `data_rule` in
+`crates/flowproof-agent/src/author.rs`). The names are sent to the configured
+model backend so the model can type a reference to a supplied value instead
+of making one up. The values are not sent: the model writes `${NAME}`, and
+the value is resolved at the moment of typing, as for any reference. Names
+set by `flowproof config` or a suite's `env:` are not in the list. A name is
+free text the flow's author chose, so one that itself gives something away
+(`PASSWORD_IS_HUNTER2`) goes out as written; that is not scanned for.
+
 **Not covered (real gap)**: there is no automatic, always-on secret scanner
 in this repository, not in flowproof's own execution path, and not at the
 repository level. GitHub's own free secret scanning is currently **disabled**

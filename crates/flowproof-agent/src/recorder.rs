@@ -2652,6 +2652,36 @@ struct AuthoredActions {
     warning: Option<String>,
 }
 
+/// A step's warning with the values the model made up for it, when the
+/// person allowed made-up data: a recording says which of its values came
+/// from the model, so nobody takes them for supplied ones.
+fn made_up_warning(
+    intent: &str,
+    authored: &AuthoredActions,
+    warning: Option<String>,
+) -> Option<String> {
+    if authored.route != StepAuthoringRoute::Llm {
+        return warning;
+    }
+    let values = crate::author::made_up_values(intent, &authored.actions);
+    if values.is_empty() {
+        return warning;
+    }
+    let made_up = format!(
+        "the model made up data for this step, which --invent-data allows: {}. The step \
+         gives no value for it and none was supplied, so the recording types it as written",
+        values
+            .iter()
+            .map(|value| format!("\"{value}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Some(match warning {
+        Some(warning) => format!("{warning} Also: {made_up}"),
+        None => made_up,
+    })
+}
+
 /// What the screen reads, collapsed and bounded, for the authoring prompt.
 ///
 /// A form can accept every keystroke and still refuse to move on, saying so
@@ -2880,6 +2910,9 @@ fn author_actions<D: AppDriver, C: ModelClient>(
     let plain_auto = author == Author::Auto && natural_intent;
 
     let clarify = |stage, reason: String, rules_err: Option<String>, scene: Vec<_>| {
+        // A refusal to make up data arrives as its machine-readable reason;
+        // the person reads it in words.
+        let reason = crate::author::readable_reason(&reason);
         let ambiguity = serde_json::from_str::<crate::author::CaptureAmbiguity>(&reason)
             .ok()
             .filter(|value| value.kind == crate::author::CAPTURE_AMBIGUITY_KIND);
@@ -3361,6 +3394,13 @@ fn replan_remainder<D: AppDriver, C: ModelClient>(
         }
         None => crate::author::author_remainder(&mut guided, &ctx, &progress),
     };
+    let outcome = outcome.map_err(|error| match error {
+        crate::AgentError::Authoring { step, reason } => crate::AgentError::Authoring {
+            step,
+            reason: crate::author::readable_reason(&reason),
+        },
+        other => other,
+    });
     match outcome? {
         crate::author::Remainder::Complete => Ok(None),
         crate::author::Remainder::Actions(actions, continues) => Ok(Some((actions, continues))),
@@ -4046,15 +4086,19 @@ fn record_steps<D: AppDriver, C: ModelClient>(
             step: routing.len() + 1,
             intent: intent.clone(),
             route: authored.route,
-            warning: authored.warning.clone().or_else(|| {
-                is_check
-                    .then(|| {
-                        self_matching_check(&intent, &authored.actions).or_else(|| {
-                            vacuous_check(&intent, &authored.actions, before_actions.as_deref())
+            warning: made_up_warning(
+                &intent,
+                &authored,
+                authored.warning.clone().or_else(|| {
+                    is_check
+                        .then(|| {
+                            self_matching_check(&intent, &authored.actions).or_else(|| {
+                                vacuous_check(&intent, &authored.actions, before_actions.as_deref())
+                            })
                         })
-                    })
-                    .flatten()
-            }),
+                        .flatten()
+                }),
+            ),
         });
         prior_intents.push(intent);
         // A plan, not a list: when the page changes under it, the remainder

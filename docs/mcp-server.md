@@ -31,7 +31,8 @@ It also writes the `flowproof-flows` skill to
 `.agents/skills/flowproof-flows/SKILL.md`. The skill tells the agent which tool
 to call, how to write a flow that enters data (named as `${VAR}`, with the
 values in a file passed as `vars`), how to read a failing run, and to ask you
-before it applies a repair or lets a flow run a command of its own. Like the config entry, an edited copy
+before it applies a repair, lets a flow run a command of its own, or lets the
+model make up data a step needs. Like the config entry, an edited copy
 is replaced only with `--force`.
 
 For another client, `flowproof mcp install --print` prints the entry to copy.
@@ -144,11 +145,20 @@ marked as an error.
 **`flowproof_record`** performs a flow once against the live app and writes its
 trace, as `flowproof record --json` does, so it does whatever the flow does: use
 test accounts. It takes `spec`, `out`, `vars`, `var`, `author`, `reuse`,
-`resume`, `note`, `no_repair`, `headed`, `cwd` and `allow_exec`. Plain steps are authored by the model
+`resume`, `note`, `no_repair`, `invent_data`, `headed`, `cwd` and `allow_exec`. Plain steps are authored by the model
 set with `flowproof config ai`, falling back to grammar without one. A step
 that cannot be authored comes back with `needs_clarification`, the payload
 described in [the outside-in loop](self-help.md). That is a result, not an
-error: the agent rewords the step and records again. Its scene inventory is
+error: the agent rewords the step and records again.
+
+The model is told which values `vars` and `var` supply, by name and never by
+value, and types a reference to one where it fits. A step that needs data
+nothing supplies is not filled with made-up values: it comes back as a
+`needs_clarification` naming the fields, with a `consent` line telling the
+agent to ask you. `invent_data` lets the model make that data up, and the
+agent is told to pass it only after you chose that over supplying the data.
+The result then lists what was made up, as a warning on the step under
+`routing`. Its scene inventory is
 screen content, and it goes to whichever model your MCP client uses.
 
 **`flowproof_heal`** re-drives a flow whose app has drifted and writes a
