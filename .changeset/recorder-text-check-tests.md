@@ -1,0 +1,1 @@
+No user-visible change: tests only, for the text, page title, cookie and spreadsheet checks a recording makes, and a page title and cookies on the mock driver they use. Leave this line out of the changelog.
