@@ -8139,25 +8139,30 @@ steps:
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Records a one-step web flow whose only step is `assertion`.
-    fn record_one_check(
-        assertion: &str,
+    /// Records a web flow of `steps`, each one a line of the `steps:` list.
+    fn record_web_steps(
+        steps: &[&str],
         driver: &mut MockAppDriver,
         dir: &str,
     ) -> Result<RecordSummary, RecordError> {
+        let steps: String = steps.iter().map(|step| format!("  - {step}\n")).collect();
         let spec = FlowSpec::parse(&format!(
-            "name: One check
-app: web
-url: https://e.test/x
-steps:
-  - assert: {assertion}
-"
+            "name: Checks\napp: web\nurl: https://e.test/x\nsteps:\n{steps}"
         ))
         .expect("spec parses");
         let dir = std::env::temp_dir().join(dir);
         let result = record(&spec, driver, &dir.join("t.trace.jsonl"));
         std::fs::remove_dir_all(&dir).ok();
         result
+    }
+
+    /// Records a one-step web flow whose only step is `assertion`.
+    fn record_one_check(
+        assertion: &str,
+        driver: &mut MockAppDriver,
+        dir: &str,
+    ) -> Result<RecordSummary, RecordError> {
+        record_web_steps(&[&format!("assert: {assertion}")], driver, dir)
     }
 
     /// What a failed check says it wanted and what it says it found.
@@ -8310,6 +8315,211 @@ steps:
         ));
         assert_eq!(expected, "2 matching elements");
         assert_eq!(actual, format!("{cap} or more"));
+    }
+
+    #[test]
+    fn an_attribute_value_check_records_when_the_value_matches() {
+        let mut driver = MockAppDriver::new(&["menu"]).with_attribute("menu", "data-state", "open");
+        let summary = record_one_check(
+            r#"the "id:menu" attribute data-state is open"#,
+            &mut driver,
+            "flowproof-recorder-attr-value-pass",
+        )
+        .expect("a matching value passes");
+        assert_eq!(summary.steps, 1);
+    }
+
+    #[test]
+    fn an_attribute_value_check_fails_with_the_value_it_found() {
+        let mut driver =
+            MockAppDriver::new(&["menu"]).with_attribute("menu", "data-state", "closed");
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:menu" attribute data-state is open within 1s"#,
+            &mut driver,
+            "flowproof-recorder-attr-value-fail",
+        ));
+        assert_eq!(expected, "attribute `data-state` = 'open'");
+        assert_eq!(actual, "attribute `data-state` = 'closed'");
+    }
+
+    #[test]
+    fn an_attribute_value_check_says_when_the_attribute_is_missing() {
+        // Missing is not the same answer as a different value.
+        let mut driver = MockAppDriver::new(&["menu"]);
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:menu" attribute data-state is open within 1s"#,
+            &mut driver,
+            "flowproof-recorder-attr-value-missing",
+        ));
+        assert_eq!(expected, "attribute `data-state` = 'open'");
+        assert_eq!(actual, "the element has no `data-state` attribute");
+    }
+
+    #[test]
+    fn an_attribute_is_not_check_passes_when_the_attribute_is_missing() {
+        // An absent attribute never equals a value, so `is not` holds.
+        let mut driver = MockAppDriver::new(&["menu"]);
+        let summary = record_one_check(
+            r#"the "id:menu" attribute data-state is not open"#,
+            &mut driver,
+            "flowproof-recorder-attr-not-pass",
+        )
+        .expect("an absent attribute is not 'open'");
+        assert_eq!(summary.steps, 1);
+    }
+
+    #[test]
+    fn an_attribute_presence_check_fails_naming_both_states() {
+        let mut driver = MockAppDriver::new(&["export"]);
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:export" has attribute download within 1s"#,
+            &mut driver,
+            "flowproof-recorder-attr-present-fail",
+        ));
+        assert_eq!(expected, "attribute `download` present");
+        assert_eq!(actual, "attribute `download` absent");
+    }
+
+    #[test]
+    fn an_attribute_absence_check_records_when_the_attribute_is_missing() {
+        let mut driver = MockAppDriver::new(&["export"]);
+        let summary = record_one_check(
+            r#"the "id:export" does not have attribute download"#,
+            &mut driver,
+            "flowproof-recorder-attr-absent-pass",
+        )
+        .expect("a missing attribute is absent");
+        assert_eq!(summary.steps, 1);
+    }
+
+    #[test]
+    fn an_attribute_check_says_when_the_element_is_not_there() {
+        // No element is a different diagnosis from no attribute.
+        let mut driver = MockAppDriver::new(&[]);
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:export" has attribute download within 1s"#,
+            &mut driver,
+            "flowproof-recorder-attr-no-element",
+        ));
+        assert_eq!(expected, "attribute `download` to be checked");
+        assert_eq!(actual, "element not found");
+    }
+
+    #[test]
+    fn a_style_check_fails_with_the_computed_value() {
+        let mut driver =
+            MockAppDriver::new(&["amount"]).with_style("amount", "color", "rgb(0, 0, 255)");
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:amount" style color is red within 1s"#,
+            &mut driver,
+            "flowproof-recorder-style-fail",
+        ));
+        assert_eq!(expected, "style color is 'red'");
+        assert_eq!(actual, "computed color is 'rgb(0, 0, 255)'");
+    }
+
+    #[test]
+    fn a_style_check_says_when_the_element_is_not_there() {
+        let mut driver = MockAppDriver::new(&[]);
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:amount" style color is red within 1s"#,
+            &mut driver,
+            "flowproof-recorder-style-no-element",
+        ));
+        assert_eq!(expected, "style color is 'red'");
+        assert_eq!(actual, "element not found");
+    }
+
+    #[test]
+    fn a_style_check_does_not_wait_on_a_value_that_is_not_a_color() {
+        // Waiting cannot turn a non-color into a color, so this fails at
+        // once: the step allows a minute and the test would time out on it.
+        let mut driver = MockAppDriver::new(&["amount"]).with_style("amount", "color", "banana");
+        let started = std::time::Instant::now();
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:amount" style color is red within 60s"#,
+            &mut driver,
+            "flowproof-recorder-style-not-a-color",
+        ));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert_eq!(expected, "style color is 'red'");
+        assert!(
+            actual.contains("'banana'") && actual.contains("not a color"),
+            "names the value that could not be read as a color, got: {actual}"
+        );
+    }
+
+    #[test]
+    fn a_remembered_value_check_records_when_the_text_matches() {
+        let mut driver = MockAppDriver::new(&["total", "receipt"])
+            .with_text("total", "42")
+            .with_text("receipt", "42");
+        let summary = record_web_steps(
+            &[
+                r#"Remember the "id:total" as total"#,
+                r#"assert: the "id:receipt" shows ${captured.total}"#,
+            ],
+            &mut driver,
+            "flowproof-recorder-captured-pass",
+        )
+        .expect("the receipt shows the remembered total");
+        assert_eq!(summary.steps, 2);
+    }
+
+    #[test]
+    fn a_remembered_value_check_fails_with_what_the_element_shows() {
+        let mut driver = MockAppDriver::new(&["total", "receipt"])
+            .with_text("total", "42")
+            .with_text("receipt", "17");
+        let (expected, actual) = mismatch(record_web_steps(
+            &[
+                r#"Remember the "id:total" as total"#,
+                r#"assert: the "id:receipt" shows ${captured.total} within 1s"#,
+            ],
+            &mut driver,
+            "flowproof-recorder-captured-fail",
+        ));
+        assert_eq!(expected, "text matching capture 'total' ('42')");
+        assert_eq!(actual, "element shows '17'");
+    }
+
+    #[test]
+    fn a_remembered_value_check_says_when_the_element_never_appears() {
+        let mut driver = MockAppDriver::new(&["total"]).with_text("total", "42");
+        let (expected, actual) = mismatch(record_web_steps(
+            &[
+                r#"Remember the "id:total" as total"#,
+                r#"assert: the "id:receipt" shows ${captured.total} within 1s"#,
+            ],
+            &mut driver,
+            "flowproof-recorder-captured-no-element",
+        ));
+        assert_eq!(expected, "text matching capture 'total' ('42')");
+        assert!(
+            actual.starts_with("no element matched [") && actual.contains("receipt"),
+            "names the selector that matched nothing, got: {actual}"
+        );
+    }
+
+    #[test]
+    fn a_remembered_number_check_does_not_wait_on_text_that_is_not_a_number() {
+        // An offset needs a number on both sides. Text that is not one will
+        // not become one, so this fails at once and says which side it was.
+        let mut driver = MockAppDriver::new(&["balance", "after"])
+            .with_text("balance", "100")
+            .with_text("after", "pending");
+        let started = std::time::Instant::now();
+        let (expected, actual) = mismatch(record_web_steps(
+            &[
+                r#"Remember the "id:balance" as balance"#,
+                r#"assert: the "id:after" shows ${captured.balance} - 10 within 60s"#,
+            ],
+            &mut driver,
+            "flowproof-recorder-captured-not-numeric",
+        ));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert_eq!(expected, "capture 'balance' ('100') - 10");
+        assert_eq!(actual, "the live text 'pending' is not numeric");
     }
 
     #[test]
