@@ -1,0 +1,109 @@
+name: quality
+
+# Test coverage and the stricter clippy lints, for the code quality pass.
+# Both need a full build, so they are measured here and not on a laptop.
+#
+# Run it by hand from the Actions tab. Nothing depends on the result and no
+# pull request waits on it: the numbers land in the run's summary and the full
+# reports in its artifacts. It also runs on a pull request that changes this
+# file, so a change to the workflow is proven before it merges.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/quality.yml
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# No rust-cache in either job: a run is rare, and its instrumented build
+# would take cache space the CI workflow's jobs restore from on every push.
+jobs:
+  # Linux only, like the `lint` job in ci.yml, so code that compiles only on
+  # Windows (the UI Automation driver, SAP GUI over COM) is not in the report.
+  coverage:
+    name: test coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: test with coverage
+        run: cargo llvm-cov --workspace --all-features --json --summary-only --output-path coverage.json
+      - name: line-by-line report
+        run: cargo llvm-cov report --html --output-dir coverage-report
+      - name: summary
+        run: |
+          {
+            echo "## Test coverage"
+            echo
+            jq -r '.data[0].totals | "**\(.lines.percent * 10 | round / 10)%** of lines (\(.lines.covered) of \(.lines.count)) and **\(.functions.percent * 10 | round / 10)%** of functions ran during the tests."' coverage.json
+            echo
+            echo "A file's inline test module counts towards its lines, so a file with a large one reads higher than its production code alone would. The line-by-line report is in the \`coverage\` artifact."
+            echo
+            echo "| File | Lines | Lines covered | Functions covered |"
+            echo "| --- | ---: | ---: | ---: |"
+            jq -r --arg root "$GITHUB_WORKSPACE/" '
+              .data[0].files | sort_by(-.summary.lines.count) | .[:40][]
+              | "| `\(.filename | ltrimstr($root))` | \(.summary.lines.count) | \(.summary.lines.percent | floor)% | \(.summary.functions.percent | floor)% |"
+            ' coverage.json
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            coverage.json
+            coverage-report
+          retention-days: 14
+
+  # ci.yml already fails on the default clippy set. This counts what the
+  # pedantic group and the cognitive complexity lint would add, as warnings.
+  lints:
+    name: stricter clippy lints
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: clippy with the pedantic group
+        run: >-
+          cargo clippy --workspace --all-targets --all-features --message-format=json
+          -- -W clippy::pedantic -W clippy::cognitive_complexity > clippy.json
+      - name: summary
+        run: |
+          # --all-targets checks a library twice, once with its tests, so the
+          # same warning at the same place is counted once.
+          jq -s '
+            [ .[] | select(.reason == "compiler-message") | .message
+              | select(.level == "warning" and .code != null)
+              | { lint: .code.code, at: (.spans | map(select(.is_primary))[0] | "\(.file_name):\(.line_start):\(.column_start)") } ]
+            | unique | group_by(.lint) | map({ lint: .[0].lint, count: length }) | sort_by(-.count)
+          ' clippy.json > lints.json
+          {
+            echo "## Stricter clippy lints"
+            echo
+            jq -r '"**\(map(.count) | add // 0)** warnings from **\(length)** lints, with `clippy::pedantic` and `clippy::cognitive_complexity` switched on. Every warning with its place is in the `lints` artifact."' lints.json
+            echo
+            echo "| Lint | Warnings |"
+            echo "| --- | ---: |"
+            jq -r '.[] | "| `\(.lint)` | \(.count) |"' lints.json
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lints
+          path: |
+            clippy.json
+            lints.json
+          retention-days: 14
