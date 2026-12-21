@@ -8523,6 +8523,127 @@ steps:
     }
 
     #[test]
+    fn a_text_check_says_when_its_element_never_appears() {
+        let mut driver = MockAppDriver::new(&[]);
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:toast" shows Saved within 1s"#,
+            &mut driver,
+            "flowproof-recorder-text-no-element",
+        ));
+        assert_eq!(expected, "'Saved'");
+        assert_eq!(actual, "element not found");
+    }
+
+    #[test]
+    fn a_page_title_check_records_when_the_title_matches() {
+        let mut driver = MockAppDriver::new(&[]).with_title("Orders");
+        let summary = record_one_check(
+            "page title is Orders",
+            &mut driver,
+            "flowproof-recorder-title-pass",
+        )
+        .expect("the title matches");
+        assert_eq!(summary.steps, 1);
+    }
+
+    #[test]
+    fn a_page_title_check_fails_with_the_title_it_read() {
+        let mut driver = MockAppDriver::new(&[]).with_title("Home");
+        let (expected, actual) = mismatch(record_one_check(
+            "page title is Orders within 1s",
+            &mut driver,
+            "flowproof-recorder-title-fail",
+        ));
+        assert_eq!(expected, "'Orders'");
+        assert_eq!(actual, "page shows 'Home'");
+    }
+
+    /// A session cookie as a server that cares would set it.
+    fn session_cookie() -> flowproof_driver::CookieFacts {
+        flowproof_driver::CookieFacts {
+            http_only: true,
+            secure: true,
+            persistent: false,
+        }
+    }
+
+    #[test]
+    fn a_cookie_check_records_each_fact_the_cookie_has() {
+        for fact in ["exists", "is httpOnly", "is secure"] {
+            let mut driver = MockAppDriver::new(&[]).with_cookie("session", session_cookie());
+            let summary = record_one_check(
+                &format!(r#"cookie "session" {fact}"#),
+                &mut driver,
+                "flowproof-recorder-cookie-pass",
+            )
+            .unwrap_or_else(|e| panic!("`{fact}` holds for this cookie: {e:?}"));
+            assert_eq!(summary.steps, 1);
+        }
+    }
+
+    #[test]
+    fn a_cookie_check_fails_naming_the_fact_the_cookie_lacks() {
+        let mut driver = MockAppDriver::new(&[]).with_cookie("session", session_cookie());
+        let (expected, actual) = mismatch(record_one_check(
+            r#"cookie "session" is persistent within 1s"#,
+            &mut driver,
+            "flowproof-recorder-cookie-fact-fail",
+        ));
+        assert_eq!(expected, "cookie 'session'");
+        assert_eq!(actual, "cookie 'session' is set, but not persistent");
+    }
+
+    #[test]
+    fn a_cookie_check_lists_the_cookies_that_are_set_when_its_own_is_not() {
+        // Names only: enough to spot a misspelt cookie, and no value to leak.
+        let mut driver = MockAppDriver::new(&[]).with_cookie("sid", session_cookie());
+        let (expected, actual) = mismatch(record_one_check(
+            r#"cookie "session" exists within 1s"#,
+            &mut driver,
+            "flowproof-recorder-cookie-absent",
+        ));
+        assert_eq!(expected, "cookie 'session'");
+        assert_eq!(
+            actual,
+            "cookie 'session' was never set (cookies present: sid)"
+        );
+    }
+
+    #[test]
+    fn a_spreadsheet_check_fails_on_a_path_that_names_no_remembered_value() {
+        let mut driver = MockAppDriver::new(&[]);
+        let (expected, _actual) = mismatch(record_web_steps(
+            &[r#"assert_spreadsheet: {path: "${captured.export}", at: A1, equals: "1"}"#],
+            &mut driver,
+            "flowproof-recorder-sheet-no-capture",
+        ));
+        assert_eq!(expected, "a remembered capture in the spreadsheet path");
+    }
+
+    #[test]
+    fn a_spreadsheet_check_fails_when_the_file_never_arrives() {
+        // A missing file is waited for, like a download still landing, and
+        // is a failed check once the step's time is up: not a driver error.
+        let missing = std::env::temp_dir().join("flowproof-recorder-no-such-export.xlsx");
+        let step = format!(
+            r#"assert_spreadsheet: {{path: "{}", at: A1, equals: "1", timeout_seconds: 1}}"#,
+            missing.display()
+        );
+        let mut driver = MockAppDriver::new(&[]);
+        let started = std::time::Instant::now();
+        let (_expected, actual) = mismatch(record_web_steps(
+            &[&step],
+            &mut driver,
+            "flowproof-recorder-sheet-missing",
+        ));
+        assert!(
+            started.elapsed() >= Duration::from_millis(900),
+            "waited the step's second for the file"
+        );
+        assert!(!actual.is_empty(), "says why the cell could not be read");
+    }
+
+    #[test]
     fn failing_assert_aborts_recording() {
         let spec = FlowSpec::parse(CALC_SPEC).expect("spec parses");
         let mut driver =

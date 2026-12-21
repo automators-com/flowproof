@@ -167,6 +167,11 @@ pub struct MockAppDriver {
     /// answers yes only for typing aimed `below`, and records each aim.
     pub fields_below: bool,
     pub typed_relations: Vec<Option<String>>,
+    /// What `page_title` answers. Absent = this mock has no document title.
+    pub title: Option<String>,
+    /// Cookie name -> its facts, for `probe_cookie`. A name not here is a
+    /// cookie that was never set.
+    pub cookies: HashMap<String, crate::CookieFacts>,
 }
 
 impl MockAppDriver {
@@ -207,6 +212,17 @@ impl MockAppDriver {
 
     pub fn with_url(mut self, url: &str) -> Self {
         self.url = Some(url.into());
+        self
+    }
+
+    pub fn with_title(mut self, title: &str) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Set a cookie on the page, with the facts a `cookie` check can ask for.
+    pub fn with_cookie(mut self, name: &str, facts: crate::CookieFacts) -> Self {
+        self.cookies.insert(name.into(), facts);
         self
     }
 
@@ -602,6 +618,23 @@ impl AppDriver for MockAppDriver {
         self.url
             .clone()
             .ok_or_else(|| DriverError::Uia("mock has no url".into()))
+    }
+
+    fn page_title(&mut self) -> Result<String, DriverError> {
+        self.title
+            .clone()
+            .ok_or_else(|| DriverError::Uia("mock has no page title".into()))
+    }
+
+    fn probe_cookie(&mut self, name: &str) -> Result<crate::CookieProbe, DriverError> {
+        Ok(match self.cookies.get(name) {
+            Some(facts) => crate::CookieProbe::Found(facts.clone()),
+            None => {
+                let mut present: Vec<String> = self.cookies.keys().cloned().collect();
+                present.sort();
+                crate::CookieProbe::Absent { present }
+            }
+        })
     }
 
     fn surface_parts(&mut self) -> Result<Vec<crate::SurfacePart>, DriverError> {
