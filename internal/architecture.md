@@ -15,18 +15,21 @@ trace, with no model involved.
 
 ```mermaid
 flowchart LR
-    spec["<b>spec</b><br/>name.flow.yaml<br/>steps in plain language"]
-    trace["<b>trace</b><br/>name.trace.jsonl<br/>what was done, and how<br/>to find each control"]
-    report["<b>run record</b><br/>pass or fail per step,<br/>screenshots"]
+    spec["<b>spec</b><br/>name.flow.yaml"]
+    trace["<b>trace</b><br/>name.trace.jsonl"]
+    report["<b>run record</b><br/>pass or fail per step"]
+    heal(("heal"))
     proposed["<b>proposal</b><br/>name.proposed.jsonl"]
 
     spec -- "record<br/>(may ask a model)" --> trace
     trace -- "run<br/>(never asks a model)" --> report
-    report -. "a step failed" .-> heal(("heal"))
-    spec -.-> heal
-    heal -. "re-record, diff" .-> proposed
-    proposed -. "a person applies it" .-> trace
+    report -. "a step failed" .-> heal
+    heal -. "record again, diff" .-> proposed
 ```
+
+- The **spec** holds the steps in plain language.
+- The **trace** holds what was done and how to find each control again.
+- A **proposal** replaces the trace only when a person applies it.
 
 Three rules hold everywhere in the code:
 
@@ -38,7 +41,9 @@ Three rules hold everywhere in the code:
 
 ## The crates
 
-An arrow means "depends on". Nothing depends upwards.
+An arrow means "depends on". Nothing depends upwards. A dependency a crate
+also reaches through another crate is left out: every crate uses
+`flowproof-trace`, for one.
 
 ```mermaid
 flowchart TD
