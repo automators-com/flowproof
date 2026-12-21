@@ -8139,6 +8139,179 @@ steps:
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Records a one-step web flow whose only step is `assertion`.
+    fn record_one_check(
+        assertion: &str,
+        driver: &mut MockAppDriver,
+        dir: &str,
+    ) -> Result<RecordSummary, RecordError> {
+        let spec = FlowSpec::parse(&format!(
+            "name: One check
+app: web
+url: https://e.test/x
+steps:
+  - assert: {assertion}
+"
+        ))
+        .expect("spec parses");
+        let dir = std::env::temp_dir().join(dir);
+        let result = record(&spec, driver, &dir.join("t.trace.jsonl"));
+        std::fs::remove_dir_all(&dir).ok();
+        result
+    }
+
+    /// What a failed check says it wanted and what it says it found.
+    fn mismatch(result: Result<RecordSummary, RecordError>) -> (String, String) {
+        match result.expect_err("the check must fail") {
+            RecordError::AssertMismatch {
+                expected, actual, ..
+            } => (expected, actual),
+            other => panic!("expected AssertMismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_enabled_check_records_when_the_control_is_enabled() {
+        let mut driver = MockAppDriver::new(&["save"]);
+        let summary = record_one_check(
+            r#"the "id:save" is enabled"#,
+            &mut driver,
+            "flowproof-recorder-enabled-pass",
+        )
+        .expect("an enabled control passes");
+        assert_eq!(summary.steps, 1);
+    }
+
+    #[test]
+    fn a_disabled_check_records_when_the_control_is_disabled() {
+        let mut driver = MockAppDriver::new(&["save"]);
+        driver.disabled.push("save".into());
+        let summary = record_one_check(
+            r#"the "id:save" is disabled"#,
+            &mut driver,
+            "flowproof-recorder-disabled-pass",
+        )
+        .expect("a disabled control passes");
+        assert_eq!(summary.steps, 1);
+    }
+
+    #[test]
+    fn an_enabled_check_fails_on_a_control_that_stays_disabled() {
+        // Nothing is recorded for a state the app never reached: the check
+        // waits its `within`, then names both states.
+        let mut driver = MockAppDriver::new(&["save"]);
+        driver.disabled.push("save".into());
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:save" is enabled within 1s"#,
+            &mut driver,
+            "flowproof-recorder-enabled-fail",
+        ));
+        assert_eq!(expected, "element enabled");
+        assert_eq!(actual, "element disabled");
+    }
+
+    #[test]
+    fn a_disabled_check_fails_on_a_control_that_stays_enabled() {
+        let mut driver = MockAppDriver::new(&["save"]);
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:save" is disabled within 1s"#,
+            &mut driver,
+            "flowproof-recorder-disabled-fail",
+        ));
+        assert_eq!(expected, "element disabled");
+        assert_eq!(actual, "element enabled");
+    }
+
+    #[test]
+    fn a_visible_check_records_when_the_element_is_there() {
+        let mut driver = MockAppDriver::new(&["banner"]);
+        let summary = record_one_check(
+            r#"the "id:banner" is visible"#,
+            &mut driver,
+            "flowproof-recorder-visible-pass",
+        )
+        .expect("a present element passes");
+        assert_eq!(summary.steps, 1);
+    }
+
+    #[test]
+    fn a_not_visible_check_records_when_the_element_is_absent() {
+        // Like `appears 0 times`: the element not resolving is the answer the
+        // step asks for, not a failure to find its target.
+        let mut driver = MockAppDriver::new(&[]);
+        let summary = record_one_check(
+            r#"the "id:banner" is not visible"#,
+            &mut driver,
+            "flowproof-recorder-not-visible-pass",
+        )
+        .expect("an absent element passes");
+        assert_eq!(summary.steps, 1);
+    }
+
+    #[test]
+    fn a_visible_check_fails_on_an_element_that_never_appears() {
+        let mut driver = MockAppDriver::new(&[]);
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:banner" is visible within 1s"#,
+            &mut driver,
+            "flowproof-recorder-visible-fail",
+        ));
+        assert_eq!(expected, "element visible");
+        assert_eq!(actual, "element never appeared");
+    }
+
+    #[test]
+    fn a_not_visible_check_fails_on_an_element_that_stays() {
+        let mut driver = MockAppDriver::new(&["banner"]);
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "id:banner" is not visible within 1s"#,
+            &mut driver,
+            "flowproof-recorder-not-visible-fail",
+        ));
+        assert_eq!(expected, "element not visible");
+        assert_eq!(actual, "element still on screen");
+    }
+
+    #[test]
+    fn a_count_check_fails_with_the_number_that_was_there() {
+        // "Not 2" would leave the reader to count the page themselves.
+        let mut driver = MockAppDriver::new(&[".row"]).with_occurrences(".row", 3);
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "css:.row" appears 2 times within 1s"#,
+            &mut driver,
+            "flowproof-recorder-count-three",
+        ));
+        assert_eq!(expected, "2 matching elements");
+        assert_eq!(actual, "3");
+    }
+
+    #[test]
+    fn a_count_check_fails_with_zero_when_nothing_matched() {
+        let mut driver = MockAppDriver::new(&[]);
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "css:.row" appears 2 times within 1s"#,
+            &mut driver,
+            "flowproof-recorder-count-none",
+        ));
+        assert_eq!(expected, "2 matching elements");
+        assert_eq!(actual, "0");
+    }
+
+    #[test]
+    fn a_count_check_stops_counting_at_the_diagnostic_cap() {
+        // The failure message counts further than the check needs, but not
+        // without end: past the cap it says "or more".
+        let cap = flowproof_driver::COUNT_DIAGNOSTIC_CAP;
+        let mut driver = MockAppDriver::new(&[".row"]).with_occurrences(".row", cap + 5);
+        let (expected, actual) = mismatch(record_one_check(
+            r#"the "css:.row" appears 2 times within 1s"#,
+            &mut driver,
+            "flowproof-recorder-count-cap",
+        ));
+        assert_eq!(expected, "2 matching elements");
+        assert_eq!(actual, format!("{cap} or more"));
+    }
+
     #[test]
     fn failing_assert_aborts_recording() {
         let spec = FlowSpec::parse(CALC_SPEC).expect("spec parses");
