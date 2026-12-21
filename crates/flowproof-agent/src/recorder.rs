@@ -4773,68 +4773,15 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                     offset,
                     timeout_ms,
                     ..
-                } => {
-                    let Some(captured) = captures.get(name).cloned() else {
-                        return Err(RecordError::AssertMismatch {
-                            intent: spec_step.intent().to_string(),
-                            expected: format!("capture '{name}' to have been remembered"),
-                            actual: if captures.is_empty() {
-                                "no captures in scope".to_string()
-                            } else {
-                                format!("in scope: {}", in_scope(&captures))
-                            },
-                        });
-                    };
-                    let deadline = std::time::Instant::now() + Duration::from_millis(*timeout_ms);
-                    loop {
-                        // The element may not have rendered yet (the value
-                        // this compares against usually arrives with an
-                        // async fetch), so absence is a reason to keep
-                        // polling, not to read a missing element.
-                        let Some(actual) = driver
-                            .element_exists(targeted())?
-                            .then(|| driver.read_text(targeted()))
-                            .transpose()?
-                        else {
-                            if std::time::Instant::now() >= deadline {
-                                return Err(RecordError::AssertMismatch {
-                                    intent: spec_step.intent().to_string(),
-                                    expected: describe_capture(name, &captured, *offset),
-                                    actual: format!("no element matched [{}]", targeted()),
-                                });
-                            }
-                            std::thread::sleep(ASSERT_POLL_INTERVAL);
-                            continue;
-                        };
-                        match flowproof_driver::capture_matches(&captured, *offset, &actual) {
-                            Ok(true) => break,
-                            Ok(false) => {
-                                if std::time::Instant::now() >= deadline {
-                                    return Err(RecordError::AssertMismatch {
-                                        intent: spec_step.intent().to_string(),
-                                        expected: describe_capture(name, &captured, *offset),
-                                        // Both halves are complete PHRASES:
-                                        // the template names no subject, so
-                                        // a bare value would read as a
-                                        // sentence fragment.
-                                        actual: format!("element shows '{actual}'"),
-                                    });
-                                }
-                            }
-                            // A non-numeric side is a spec problem, not a
-                            // slow UI: fail immediately rather than waiting
-                            // out the bound for something that cannot change.
-                            Err(why) => {
-                                return Err(RecordError::AssertMismatch {
-                                    intent: spec_step.intent().to_string(),
-                                    expected: describe_capture(name, &captured, *offset),
-                                    actual: why,
-                                })
-                            }
-                        }
-                        std::thread::sleep(ASSERT_POLL_INTERVAL);
-                    }
-                }
+                } => assertions::captured(
+                    driver,
+                    targeted(),
+                    name,
+                    *offset,
+                    *timeout_ms,
+                    &captures,
+                    &spec_step.intent(),
+                )?,
                 ResolvedAction::Upload { path, .. } => {
                     driver.set_files(targeted(), std::slice::from_ref(path))?
                 }
@@ -5232,89 +5179,29 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                     check,
                     timeout_ms,
                     ..
-                } => {
-                    // Resolve any ${VAR} in a value form once; the message
-                    // keeps the raw reference.
-                    let wanted = match check {
-                        AttrCheck::Value { value, .. } => {
-                            Some(flowproof_trace::secret::resolve_refs(value)?)
-                        }
-                        AttrCheck::Present(_) => None,
-                    };
-                    let deadline = std::time::Instant::now() + Duration::from_millis(*timeout_ms);
-                    loop {
-                        let exists = driver.element_exists(targeted())?;
-                        let actual = if exists {
-                            driver.element_attribute(targeted(), name)?
-                        } else {
-                            None
-                        };
-                        let holds = exists
-                            && match check {
-                                AttrCheck::Value { negate, .. } => {
-                                    flowproof_driver::attribute_value_matches(
-                                        wanted.as_deref().unwrap_or_default(),
-                                        *negate,
-                                        actual.as_deref(),
-                                    )
-                                }
-                                AttrCheck::Present(present) => actual.is_some() == *present,
-                            };
-                        if holds {
-                            break;
-                        }
-                        if std::time::Instant::now() >= deadline {
-                            let (expected, actual) =
-                                describe_attribute(name, check, exists, actual.as_deref());
-                            return Err(RecordError::AssertMismatch {
-                                intent: spec_step.intent().to_string(),
-                                expected,
-                                actual,
-                            });
-                        }
-                        std::thread::sleep(ASSERT_POLL_INTERVAL);
-                    }
-                }
+                } => assertions::attribute(
+                    driver,
+                    targeted(),
+                    name,
+                    check,
+                    *timeout_ms,
+                    &spec_step.intent(),
+                )?,
                 ResolvedAction::AssertStyle {
                     prop,
                     value,
                     negate,
                     timeout_ms,
                     ..
-                } => {
-                    let wanted = flowproof_trace::secret::resolve_refs(value)?;
-                    let deadline = std::time::Instant::now() + Duration::from_millis(*timeout_ms);
-                    let mut last: Option<String> = None;
-                    loop {
-                        if driver.element_exists(targeted())? {
-                            let actual = driver.element_computed_style(targeted(), prop)?;
-                            match flowproof_driver::style_matches(prop, &wanted, *negate, &actual) {
-                                Ok(true) => break,
-                                Ok(false) => last = Some(actual),
-                                // An unparseable computed value (or a non-color
-                                // expected) cannot resolve by waiting.
-                                Err(why) => {
-                                    return Err(RecordError::AssertMismatch {
-                                        intent: spec_step.intent().to_string(),
-                                        expected: describe_style(prop, value, *negate),
-                                        actual: why,
-                                    })
-                                }
-                            }
-                        }
-                        if std::time::Instant::now() >= deadline {
-                            return Err(RecordError::AssertMismatch {
-                                intent: spec_step.intent().to_string(),
-                                expected: describe_style(prop, value, *negate),
-                                actual: match last {
-                                    Some(seen) => format!("computed {prop} is '{seen}'"),
-                                    None => "element not found".to_string(),
-                                },
-                            });
-                        }
-                        std::thread::sleep(ASSERT_POLL_INTERVAL);
-                    }
-                }
+                } => assertions::style(
+                    driver,
+                    targeted(),
+                    prop,
+                    value,
+                    *negate,
+                    *timeout_ms,
+                    &spec_step.intent(),
+                )?,
             }
             // Dialog post-condition: a DECLARED dialog must have fired and
             // been handled as recorded (parallel to set_checked verifying its

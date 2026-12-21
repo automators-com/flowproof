@@ -5,11 +5,16 @@
 //! expected and what it found. Nothing here touches the trace: the recorder
 //! writes the step once its check has passed.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use flowproof_driver::{AppDriver, UiaSelector};
 
-use super::{RecordError, ASSERT_POLL_INTERVAL};
+use super::{
+    describe_attribute, describe_capture, describe_style, in_scope, RecordError,
+    ASSERT_POLL_INTERVAL,
+};
+use crate::rules::AttrCheck;
 
 /// `is visible` / `is not visible`: waits until the element is rendered, or is
 /// gone.
@@ -153,6 +158,175 @@ pub(super) fn enabled<D: AppDriver + ?Sized>(
                 intent: intent.to_string(),
                 expected: format!("element {}", state(enabled)),
                 actual: format!("element {}", state(!enabled)),
+            });
+        }
+        std::thread::sleep(ASSERT_POLL_INTERVAL);
+    }
+    Ok(())
+}
+
+/// `shows ${captured.<name>}`, with or without `+ <number>`: waits until the
+/// element's text matches the value an earlier step remembered.
+pub(super) fn captured<D: AppDriver + ?Sized>(
+    driver: &mut D,
+    selector: &UiaSelector,
+    name: &str,
+    offset: Option<f64>,
+    timeout_ms: u64,
+    captures: &HashMap<String, String>,
+    intent: &str,
+) -> Result<(), RecordError> {
+    let Some(captured) = captures.get(name).cloned() else {
+        return Err(RecordError::AssertMismatch {
+            intent: intent.to_string(),
+            expected: format!("capture '{name}' to have been remembered"),
+            actual: if captures.is_empty() {
+                "no captures in scope".to_string()
+            } else {
+                format!("in scope: {}", in_scope(captures))
+            },
+        });
+    };
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        // The element may not have rendered yet (the value
+        // this compares against usually arrives with an
+        // async fetch), so absence is a reason to keep
+        // polling, not to read a missing element.
+        let Some(actual) = driver
+            .element_exists(selector)?
+            .then(|| driver.read_text(selector))
+            .transpose()?
+        else {
+            if std::time::Instant::now() >= deadline {
+                return Err(RecordError::AssertMismatch {
+                    intent: intent.to_string(),
+                    expected: describe_capture(name, &captured, offset),
+                    actual: format!("no element matched [{selector}]"),
+                });
+            }
+            std::thread::sleep(ASSERT_POLL_INTERVAL);
+            continue;
+        };
+        match flowproof_driver::capture_matches(&captured, offset, &actual) {
+            Ok(true) => break,
+            Ok(false) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(RecordError::AssertMismatch {
+                        intent: intent.to_string(),
+                        expected: describe_capture(name, &captured, offset),
+                        // Both halves are complete PHRASES:
+                        // the template names no subject, so
+                        // a bare value would read as a
+                        // sentence fragment.
+                        actual: format!("element shows '{actual}'"),
+                    });
+                }
+            }
+            // A non-numeric side is a spec problem, not a
+            // slow UI: fail immediately rather than waiting
+            // out the bound for something that cannot change.
+            Err(why) => {
+                return Err(RecordError::AssertMismatch {
+                    intent: intent.to_string(),
+                    expected: describe_capture(name, &captured, offset),
+                    actual: why,
+                })
+            }
+        }
+        std::thread::sleep(ASSERT_POLL_INTERVAL);
+    }
+    Ok(())
+}
+
+/// `attribute <name> is <value>` and `has attribute <name>`, with their
+/// negations: waits until the element's attribute is as the step says.
+pub(super) fn attribute<D: AppDriver + ?Sized>(
+    driver: &mut D,
+    selector: &UiaSelector,
+    name: &str,
+    check: &AttrCheck,
+    timeout_ms: u64,
+    intent: &str,
+) -> Result<(), RecordError> {
+    // Resolve any ${VAR} in a value form once; the message
+    // keeps the raw reference.
+    let wanted = match check {
+        AttrCheck::Value { value, .. } => Some(flowproof_trace::secret::resolve_refs(value)?),
+        AttrCheck::Present(_) => None,
+    };
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        let exists = driver.element_exists(selector)?;
+        let actual = if exists {
+            driver.element_attribute(selector, name)?
+        } else {
+            None
+        };
+        let holds = exists
+            && match check {
+                AttrCheck::Value { negate, .. } => flowproof_driver::attribute_value_matches(
+                    wanted.as_deref().unwrap_or_default(),
+                    *negate,
+                    actual.as_deref(),
+                ),
+                AttrCheck::Present(present) => actual.is_some() == *present,
+            };
+        if holds {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let (expected, actual) = describe_attribute(name, check, exists, actual.as_deref());
+            return Err(RecordError::AssertMismatch {
+                intent: intent.to_string(),
+                expected,
+                actual,
+            });
+        }
+        std::thread::sleep(ASSERT_POLL_INTERVAL);
+    }
+    Ok(())
+}
+
+/// `style <prop> is <value>` / `is not <value>`: waits until the element's
+/// computed style is as the step says.
+pub(super) fn style<D: AppDriver + ?Sized>(
+    driver: &mut D,
+    selector: &UiaSelector,
+    prop: &str,
+    value: &str,
+    negate: bool,
+    timeout_ms: u64,
+    intent: &str,
+) -> Result<(), RecordError> {
+    let wanted = flowproof_trace::secret::resolve_refs(value)?;
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    let mut last: Option<String> = None;
+    loop {
+        if driver.element_exists(selector)? {
+            let actual = driver.element_computed_style(selector, prop)?;
+            match flowproof_driver::style_matches(prop, &wanted, negate, &actual) {
+                Ok(true) => break,
+                Ok(false) => last = Some(actual),
+                // An unparseable computed value (or a non-color
+                // expected) cannot resolve by waiting.
+                Err(why) => {
+                    return Err(RecordError::AssertMismatch {
+                        intent: intent.to_string(),
+                        expected: describe_style(prop, value, negate),
+                        actual: why,
+                    })
+                }
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(RecordError::AssertMismatch {
+                intent: intent.to_string(),
+                expected: describe_style(prop, value, negate),
+                actual: match last {
+                    Some(seen) => format!("computed {prop} is '{seen}'"),
+                    None => "element not found".to_string(),
+                },
             });
         }
         std::thread::sleep(ASSERT_POLL_INTERVAL);
