@@ -9,12 +9,13 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use flowproof_driver::{AppDriver, UiaSelector};
+use flowproof_trace::format::FoundIn;
 
 use super::{
-    describe_attribute, describe_capture, describe_style, in_scope, RecordError,
-    ASSERT_POLL_INTERVAL,
+    assert_holds, describe_attribute, describe_capture, describe_style, frame_miss_detail,
+    in_scope, is_needle, page_check_found_in, refuse_blank, RecordError, ASSERT_POLL_INTERVAL,
 };
-use crate::rules::AttrCheck;
+use crate::rules::{AttrCheck, TextMatch};
 
 /// `is visible` / `is not visible`: waits until the element is rendered, or is
 /// gone.
@@ -332,4 +333,158 @@ pub(super) fn style<D: AppDriver + ?Sized>(
         std::thread::sleep(ASSERT_POLL_INTERVAL);
     }
     Ok(())
+}
+
+/// `shows` / `does not show` / `is` / `is empty`, and the url, title and
+/// cookie checks: one poll over whichever reading of the surface the matcher
+/// names. `selector` is `None` for a check on the whole page. Returns where on
+/// the page the text was found, for a whole-page `shows` that held.
+pub(super) fn text<D: AppDriver>(
+    driver: &mut D,
+    selector: Option<&UiaSelector>,
+    expected: &str,
+    matcher: TextMatch,
+    timeout_ms: u64,
+    intent: &str,
+) -> Result<Option<FoundIn>, RecordError> {
+    let targeted = || selector.expect("targeted action has a selector");
+    let mut found_in = None;
+    // Assertions auto-wait while recording too: the flow is
+    // being performed for real, so a slow backend operation
+    // takes just as long here as it will at replay. The
+    // element itself may also still be appearing (a toast),
+    // so existence is part of the same poll. A surface-
+    // scoped assert (no selector) reads the whole surface.
+    let wanted = flowproof_trace::secret::resolve_refs(expected)?;
+    if is_needle(matcher) {
+        refuse_blank(intent, expected, &wanted)?;
+    }
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        // ONE chain over every surface reading the grammar
+        // has: a cookie fact, the url, the title, the whole
+        // surface, or a resolved element.
+        let actual = if let TextMatch::Cookie(fact) = matcher {
+            // A cookie is not text: probe the jar, judge with
+            // the shared verdict, and keep polling while it is
+            // still landing.
+            let fact = match fact {
+                crate::rules::CookieFact::Exists => "exists",
+                crate::rules::CookieFact::HttpOnly => "http_only",
+                crate::rules::CookieFact::Secure => "secure",
+                crate::rules::CookieFact::Persistent => "persistent",
+            };
+            let probe = driver.probe_cookie(&wanted)?;
+            match flowproof_driver::cookie_verdict(&wanted, fact, &probe) {
+                Ok(()) => {
+                    if let Some(warning) = flowproof_driver::secure_over_http_warning(
+                        fact,
+                        &driver.current_url().unwrap_or_default(),
+                    ) {
+                        eprintln!("{warning}");
+                    }
+                    break;
+                }
+                Err(reason) => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(RecordError::AssertMismatch {
+                            intent: intent.to_string(),
+                            expected: format!("cookie '{wanted}'"),
+                            actual: reason,
+                        });
+                    }
+                    std::thread::sleep(ASSERT_POLL_INTERVAL);
+                    continue;
+                }
+            }
+        } else if matches!(matcher, TextMatch::UrlEquals | TextMatch::UrlContains) {
+            // The URL is a different reading of the surface,
+            // not a different target: same poll, same bound.
+            Some(driver.current_url()?)
+        } else if matches!(matcher, TextMatch::TitleEquals | TextMatch::TitleContains) {
+            // The title is another reading of the same surface,
+            // on the same poll and bound.
+            Some(driver.page_title()?)
+        } else if selector.is_none() {
+            Some(driver.surface_text()?)
+        } else if driver.element_exists(targeted())? {
+            Some(driver.read_text(targeted())?)
+        } else {
+            None
+        };
+        if let Some(actual) = &actual {
+            let ocr = driver.reads_text_by_ocr()?;
+            if assert_holds(actual, &wanted, matcher, ocr) {
+                if selector.is_none() && matches!(matcher, TextMatch::Contains) {
+                    found_in = page_check_found_in(driver, &wanted, ocr);
+                }
+                break;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            // Error messages carry the RAW expectation — a
+            // resolved secret must not leak through a failure.
+            let subject = if selector.is_none() {
+                "page"
+            } else {
+                "element"
+            };
+            let (expected, actual) = match (matcher, actual) {
+                // A count assertion fails on the NUMBER of
+                // occurrences, so the number found is the one
+                // fact that fixes the step. The surface text
+                // buries it.
+                (TextMatch::CountEquals(n), Some(text)) => (
+                    format!("'{expected}' {n} times"),
+                    format!(
+                        "found {}",
+                        flowproof_driver::text_occurrences(&wanted, &text)
+                    ),
+                ),
+                (_, Some(text)) => (format!("'{expected}'"), format!("{subject} shows '{text}'")),
+                // A framed target that was never read says
+                // WHY - the frame was absent, walled off by
+                // the same-origin policy, or reached without
+                // the element inside it. A bare "not found"
+                // would send someone hunting the page for an
+                // element that was never meant to be there.
+                (_, None) => (
+                    format!("'{expected}'"),
+                    frame_miss_detail(driver, targeted()),
+                ),
+            };
+            return Err(RecordError::AssertMismatch {
+                intent: intent.to_string(),
+                expected,
+                actual,
+            });
+        }
+        std::thread::sleep(ASSERT_POLL_INTERVAL);
+    }
+    Ok(found_in)
+}
+
+/// The file a spreadsheet check reads, with its references filled in.
+///
+/// The trace stores references, never values: a
+/// `${captured.x}` (the downloaded export's own path is
+/// the common case) resolves from this run's captures,
+/// and a `${VAR}` from the environment, in one pass like
+/// `TypeText`.
+pub(super) fn spreadsheet_path(
+    path: &str,
+    captures: &HashMap<String, String>,
+    intent: &str,
+) -> Result<String, RecordError> {
+    match flowproof_trace::captures::resolve(path, captures) {
+        Ok(resolved) => Ok(resolved),
+        Err(flowproof_trace::captures::Unresolved::Capture(reason)) => {
+            Err(RecordError::AssertMismatch {
+                intent: intent.to_string(),
+                expected: "a remembered capture in the spreadsheet path".to_string(),
+                actual: reason,
+            })
+        }
+        Err(flowproof_trace::captures::Unresolved::Secret(missing)) => Err(missing.into()),
+    }
 }

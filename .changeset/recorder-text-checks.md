@@ -1,0 +1,1 @@
+No user-visible change: the text check a recording makes, and the lookup of a spreadsheet check's file path, moved out of `record_steps` into functions of their own. Leave this line out of the changelog.
