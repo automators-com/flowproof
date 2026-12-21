@@ -8532,8 +8532,10 @@ steps:
         // A missing file is waited for, like a download still landing, and
         // is a failed check once the step's time is up: not a driver error.
         let missing = std::env::temp_dir().join("flowproof-recorder-no-such-export.xlsx");
+        // Single quotes: YAML reads a backslash in double quotes as an escape,
+        // and a Windows path is full of them.
         let step = format!(
-            r#"assert_spreadsheet: {{path: "{}", at: A1, equals: "1", timeout_seconds: 1}}"#,
+            r#"assert_spreadsheet: {{path: '{}', at: A1, equals: "1", timeout_seconds: 1}}"#,
             missing.display()
         );
         let mut driver = MockAppDriver::new(&[]);
