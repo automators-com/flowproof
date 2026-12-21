@@ -19,6 +19,8 @@ use crate::rules::{
 };
 use crate::spec::FlowSpec;
 
+mod assertions;
+
 /// Which authoring backend records a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Author {
@@ -5185,135 +5187,40 @@ fn record_steps<D: AppDriver, C: ModelClient>(
                     present,
                     timeout_ms,
                     ..
-                } => {
-                    let deadline = std::time::Instant::now() + Duration::from_millis(*timeout_ms);
-                    loop {
-                        let (resolved, visible) =
-                            flowproof_driver::visible_now(driver, targeted())?;
-                        if visible == *present {
-                            break;
-                        }
-                        if std::time::Instant::now() >= deadline {
-                            return Err(RecordError::AssertMismatch {
-                                intent: spec_step.intent().to_string(),
-                                expected: if *present {
-                                    "element visible".to_string()
-                                } else {
-                                    "element not visible".to_string()
-                                },
-                                // Resolved-but-hidden is its own answer:
-                                // "never appeared" would send the reader
-                                // hunting for a selector bug that is not
-                                // there.
-                                actual: if *present && resolved {
-                                    "element is present but not rendered".to_string()
-                                } else if *present {
-                                    "element never appeared".to_string()
-                                } else {
-                                    "element still on screen".to_string()
-                                },
-                            });
-                        }
-                        std::thread::sleep(ASSERT_POLL_INTERVAL);
-                    }
-                }
+                } => assertions::presence(
+                    driver,
+                    targeted(),
+                    *present,
+                    *timeout_ms,
+                    &spec_step.intent(),
+                )?,
                 ResolvedAction::AssertCount {
                     count, timeout_ms, ..
                 } => {
-                    let wanted = *count as usize;
-                    let deadline = std::time::Instant::now() + Duration::from_millis(*timeout_ms);
-                    loop {
-                        // `wanted + 1` questions decide it: the Nth must be
-                        // there and the N+1th must not.
-                        let found =
-                            flowproof_driver::count_matching(driver, targeted(), wanted + 1)?;
-                        if found == wanted {
-                            break;
-                        }
-                        if std::time::Instant::now() >= deadline {
-                            // Only now is it worth counting further, to say
-                            // what was actually there instead of "not N".
-                            let actual = flowproof_driver::count_matching(
-                                driver,
-                                targeted(),
-                                flowproof_driver::COUNT_DIAGNOSTIC_CAP,
-                            )?;
-                            return Err(RecordError::AssertMismatch {
-                                intent: spec_step.intent().to_string(),
-                                expected: format!("{wanted} matching elements"),
-                                actual: if actual >= flowproof_driver::COUNT_DIAGNOSTIC_CAP {
-                                    format!("{actual} or more")
-                                } else {
-                                    format!("{actual}")
-                                },
-                            });
-                        }
-                        std::thread::sleep(ASSERT_POLL_INTERVAL);
-                    }
+                    assertions::count(driver, targeted(), *count, *timeout_ms, &spec_step.intent())?
                 }
                 ResolvedAction::AssertChecked {
                     checked,
                     timeout_ms,
                     ..
-                } => {
-                    let state = |c: bool| if c { "checked" } else { "unchecked" };
-                    let deadline = std::time::Instant::now() + Duration::from_millis(*timeout_ms);
-                    loop {
-                        // Absent and present-but-not-a-checkbox are DIFFERENT
-                        // diagnoses (a drifted anchor versus a mislabelled
-                        // target), so they are read separately and reported
-                        // separately - one message covering both sends the
-                        // reader looking in the wrong place.
-                        let exists = driver.element_exists(targeted())?;
-                        let seen = if exists {
-                            driver.element_checked(targeted())?
-                        } else {
-                            None
-                        };
-                        if seen == Some(*checked) {
-                            break;
-                        }
-                        if std::time::Instant::now() >= deadline {
-                            return Err(RecordError::AssertMismatch {
-                                intent: spec_step.intent().to_string(),
-                                expected: format!("checkbox {}", state(*checked)),
-                                actual: match (exists, seen) {
-                                    (_, Some(c)) => format!("checkbox {}", state(c)),
-                                    (true, None) => {
-                                        format!("[{}] is not a checkbox", targeted())
-                                    }
-                                    (false, None) => {
-                                        format!("no element matched [{}]", targeted())
-                                    }
-                                },
-                            });
-                        }
-                        std::thread::sleep(ASSERT_POLL_INTERVAL);
-                    }
-                }
+                } => assertions::checked(
+                    driver,
+                    targeted(),
+                    *checked,
+                    *timeout_ms,
+                    &spec_step.intent(),
+                )?,
                 ResolvedAction::AssertEnabled {
                     enabled,
                     timeout_ms,
                     ..
-                } => {
-                    let state = |e: bool| if e { "enabled" } else { "disabled" };
-                    let deadline = std::time::Instant::now() + Duration::from_millis(*timeout_ms);
-                    loop {
-                        if driver.element_exists(targeted())?
-                            && driver.element_enabled(targeted())? == *enabled
-                        {
-                            break;
-                        }
-                        if std::time::Instant::now() >= deadline {
-                            return Err(RecordError::AssertMismatch {
-                                intent: spec_step.intent().to_string(),
-                                expected: format!("element {}", state(*enabled)),
-                                actual: format!("element {}", state(!*enabled)),
-                            });
-                        }
-                        std::thread::sleep(ASSERT_POLL_INTERVAL);
-                    }
-                }
+                } => assertions::enabled(
+                    driver,
+                    targeted(),
+                    *enabled,
+                    *timeout_ms,
+                    &spec_step.intent(),
+                )?,
                 // Scroll executes instantly, no settle-wait: the next
                 // assertion auto-waits. The driver verifies it took (position
                 // reached the edge / rect within viewport), like set_checked.
