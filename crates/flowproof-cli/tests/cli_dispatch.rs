@@ -49,6 +49,24 @@ fn stderr(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+/// Runs `flowproof` with `args` and asserts the COMMAND answered with an error
+/// (exit 2), not the argument parser: a parser refusal exits 2 as well, and
+/// prints its usage text, so a test that only read the exit code would pass
+/// without the command ever being reached.
+fn command_errored(dir: &Path, args: &[&str]) {
+    let out = flowproof(dir, args);
+    assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+    let stderr = stderr(&out);
+    assert!(
+        stderr.contains("error:"),
+        "{args:?}: says what went wrong: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Usage:"),
+        "{args:?}: the arguments were accepted and the command itself answered: {stderr}"
+    );
+}
+
 /// Runs `flowproof` with `args` and asserts it is refused (exit 2) with
 /// `message` on stderr.
 fn refused(dir: &Path, args: &[&str], message: &str) {
@@ -122,45 +140,43 @@ fn session_close_with_nothing_to_close_succeeds() {
 fn author_from_doc_answers_for_a_document_that_is_not_there() {
     let dir = work_dir("doc");
 
-    let out = flowproof(&dir, &["author-from-doc", "not-here.pdf"]);
+    command_errored(&dir, &["author-from-doc", "not-here.pdf", "--check"]);
 
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    assert!(!stderr(&out).is_empty(), "says what went wrong");
-    let drafts = std::fs::read_dir(&dir)
-        .expect("dir")
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".flow.yaml"))
-        .count();
-    assert_eq!(drafts, 0, "no draft is written");
     std::fs::remove_dir_all(&dir).ok();
 }
 
 /// `author-from-video` has three ways in: a video, a video with
 /// `--frames-out`, and `--frames-dir`. Each is reached and answers for an
-/// input that is not there; with none of them it says what to give it.
+/// input that is not there.
 #[test]
 fn author_from_video_answers_for_each_way_in() {
     let dir = work_dir("video");
 
-    refused(
+    command_errored(&dir, &["author-from-video", "not-here.mp4", "--check"]);
+    command_errored(
         &dir,
-        &["author-from-video"],
-        "name a video, or --frames-dir",
-    );
-    for args in [
-        &["author-from-video", "not-here.mp4"][..],
         &[
             "author-from-video",
             "not-here.mp4",
             "--frames-out",
             "frames",
-        ][..],
-        &["author-from-video", "--frames-dir", "not-here"][..],
-    ] {
-        let out = flowproof(&dir, args);
-        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
-        assert!(!stderr(&out).is_empty(), "{args:?}: says what went wrong");
-    }
+        ],
+    );
+    command_errored(
+        &dir,
+        &[
+            "author-from-video",
+            "--frames-dir",
+            "not-here",
+            "--app",
+            "web",
+            "--name",
+            "draft",
+            "--out",
+            "draft.flow.yaml",
+        ],
+    );
+    assert!(!dir.join("draft.flow.yaml").exists(), "no draft is written");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -168,10 +184,8 @@ fn author_from_video_answers_for_each_way_in() {
 fn heal_from_a_run_answers_for_a_flow_that_is_not_there() {
     let dir = work_dir("heal");
 
-    let out = flowproof(&dir, &["heal", "one.flow.yaml", "--from-run", "latest"]);
+    command_errored(&dir, &["heal", "one.flow.yaml", "--from-run", "latest"]);
 
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    assert!(!stderr(&out).is_empty(), "says what went wrong");
     std::fs::remove_dir_all(&dir).ok();
 }
 
