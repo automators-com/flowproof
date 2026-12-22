@@ -245,3 +245,7 @@ pub(crate) fn resume_steps(out: &Path) -> Option<(Vec<flowproof_trace::Step>, &'
         .map(|(_, steps)| (steps, "trace"))
         .filter(|(steps, _)| !steps.is_empty())
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/record_checkpoint.rs"]
+mod tests;

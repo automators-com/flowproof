@@ -111,3 +111,7 @@ pub(crate) fn guard_launch_exec(spec: &FlowSpec) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/exec_guard.rs"]
+mod tests;

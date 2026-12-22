@@ -324,3 +324,7 @@ pub(crate) fn run_hook(command: &str, spec_path: &Path, phase: &str) -> Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/run_context.rs"]
+mod tests;

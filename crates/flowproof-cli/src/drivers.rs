@@ -390,3 +390,7 @@ pub(crate) fn replay_with_retries(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/drivers.rs"]
+mod tests;

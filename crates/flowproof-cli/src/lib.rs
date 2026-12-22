@@ -35,8 +35,6 @@ mod update_check;
 pub use agent_flow::{side_effect_verdict, side_effects_of};
 
 pub use args::Cli;
-#[cfg(test)]
-use args::RecordingDetailArg;
 use args::{recording_options, Command, ConfigAction, McpAction, SessionAction};
 use audit::cmd_audit;
 use author::{
@@ -45,50 +43,21 @@ use author::{
 };
 pub use drivers::driver_for;
 #[cfg(test)]
-use drivers::{
-    check_replay_login, record_driver, replay_driver, replay_surface_targets,
-    stage_replay_surface_logins, stage_surface_browser, step_progress_line,
-};
+use drivers::{record_driver, replay_driver};
 pub use exec_guard::allow_suite_exec;
 pub(crate) use exec_guard::guard_spec_exec;
-#[cfg(test)]
-use exec_guard::{decide_suite_exec, exec_env_opt_in, spec_exec_refusal, suite_exec_refusal};
 use export::cmd_export;
-#[cfg(test)]
-use heal::only_steps;
 use heal::{cmd_heal, cmd_heal_apply_proposal, cmd_heal_fallbacks};
 use record::{cmd_record, RecordOptions};
-#[cfg(test)]
-use record::{failure_hint, failure_kind, record_failure_json, setup_failure_json};
-#[cfg(test)]
-use record_checkpoint::{
-    checkpoint_path, discard_checkpoint, keep_checkpoint, resume_steps, stuck_after, stuck_step,
-    Checkpoint, Stuck, Turn, TurnKind, MAX_NOTE_CHARS, MAX_TURNS, MAX_TURN_CHARS,
-};
-#[cfg(test)]
-use repair_loop::{
-    discard_repair_report, next_run, passed_intents, without_full_stop, write_repair_report,
-    NextRun, RepairBudget,
-};
-#[cfg(test)]
-use run::step_detail_suffix;
 use run::{cmd_run, RunOptions};
 pub use run_context::apply_suite_context;
-#[cfg(test)]
-use run_context::parse_env_lines;
 pub(crate) use run_context::{apply_values_context, valid_env_name, ValuesArgs};
-#[cfg(test)]
-use run_record::build_control_record;
-#[cfg(test)]
-use suite_run::order_specs;
 pub use suite_run::{run_suite, MissingTrace};
 
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use flowproof_agent::code_author;
-#[cfg(test)]
-use flowproof_agent::FlowSpec;
 
 /// Process exit codes: 0 = pass, 1 = test failure, 2 = error.
 pub const EXIT_PASS: u8 = 0;

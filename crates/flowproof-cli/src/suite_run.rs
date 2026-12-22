@@ -677,3 +677,7 @@ pub(crate) fn run_suite_with_author(dir: &Path, options: RunOptions) -> Result<u
         EXIT_FAIL
     })
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/suite_run.rs"]
+mod tests;

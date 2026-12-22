@@ -454,3 +454,7 @@ pub(crate) fn cmd_author_from_code(
     );
     Ok(EXIT_PASS)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/author.rs"]
+mod tests;
