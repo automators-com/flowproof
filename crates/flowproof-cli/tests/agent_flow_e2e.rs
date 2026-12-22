@@ -1376,3 +1376,40 @@ fn a_typed_conversation_is_recorded_through_the_cli() {
     assert!(rewritten.contains("user: Yes, confirm."), "{rewritten}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ---- an agent flow in a folder run: a failed flow and a failed hook ----
+
+/// In a folder run, an agent flow whose assertion no longer holds fails the
+/// suite (exit 1), and a hook that fails around it is a fault (exit 2), the
+/// same as for any other flow.
+#[test]
+fn an_agent_flow_in_a_folder_run_fails_or_errors_like_any_other_flow() {
+    let _env = lock_env();
+    let dir = work_dir("suite-faults");
+    let agent_py = dir.join("agent.py");
+    std::fs::write(&agent_py, FAKE_AGENT).expect("agent");
+    let spec = write_spec(&dir, &agent_py);
+    let dir_arg = dir.to_str().expect("utf8");
+
+    std::env::set_var("FLOWPROOF_AGENT_UPSTREAM", fake_model());
+    let code = flowproof_cli::run_cli(["record", "--allow-exec", spec.to_str().expect("utf8")]);
+    assert_eq!(code, 0, "recording an agent flow should succeed");
+    std::env::remove_var("FLOWPROOF_AGENT_UPSTREAM");
+    std::env::remove_var("OPENAI_BASE_URL");
+
+    // A failing hook around a flow that would pass: a fault, not a verdict.
+    std::fs::write(dir.join("suite.yaml"), "before_each: exit 3\n").expect("suite");
+    let code = flowproof_cli::run_cli(["run", "--allow-exec", dir_arg]);
+    assert_eq!(code, 2, "a hook fault errors the flow");
+    std::fs::remove_file(dir.join("suite.yaml")).expect("suite");
+
+    // No hook, and a spec that now asserts something the cassette never said.
+    let changed = std::fs::read_to_string(&spec)
+        .expect("spec")
+        .replace("reply contains sunny", "reply contains snowing");
+    std::fs::write(&spec, changed).expect("spec");
+    let code = flowproof_cli::run_cli(["run", "--allow-exec", dir_arg]);
+    assert_eq!(code, 1, "a failed flow fails the suite");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
