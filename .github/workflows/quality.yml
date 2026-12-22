@@ -46,7 +46,7 @@ jobs:
       # not stop the measurement; ci.yml is what gates on them.
       - name: test with coverage
         run: >-
-          cargo llvm-cov --workspace --all-features --no-fail-fast --ignore-run-fail
+          cargo llvm-cov --workspace --all-features --ignore-run-fail
           --json --summary-only --output-path coverage.json
           -- --test-threads=1
         env:
