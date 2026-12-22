@@ -1,0 +1,1 @@
+No user-visible change: the CLI's unit tests in `flowproof-cli/tests/unit/lib.rs` are split into one file per source file, following the split of `flowproof-cli/src/lib.rs`. Leave this line out of the changelog.

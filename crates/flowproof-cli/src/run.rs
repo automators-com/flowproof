@@ -369,3 +369,7 @@ fn config_command_for_missing_secret(detail: &str) -> Option<&'static str> {
         None
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/run.rs"]
+mod tests;

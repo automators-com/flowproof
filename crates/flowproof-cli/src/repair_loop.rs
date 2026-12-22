@@ -446,3 +446,7 @@ pub(crate) fn print_repair_report(report: &flowproof_agent::RepairReport) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/repair_loop.rs"]
+mod tests;

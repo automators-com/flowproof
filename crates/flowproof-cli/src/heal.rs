@@ -220,3 +220,7 @@ fn finish_heal(
         EXIT_FAIL
     })
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/heal.rs"]
+mod tests;

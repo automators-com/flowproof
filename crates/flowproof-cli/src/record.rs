@@ -608,3 +608,7 @@ fn verify_recording(
     }
     Ok(EXIT_ERROR)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/record.rs"]
+mod tests;

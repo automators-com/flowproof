@@ -725,3 +725,7 @@ pub(crate) enum Command {
         steps: Vec<String>,
     },
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/args.rs"]
+mod tests;

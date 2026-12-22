@@ -220,3 +220,7 @@ fn secret_scan_corpus_report(app: &str) -> (Vec<String>, Vec<String>) {
         ),
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/run_record.rs"]
+mod tests;
