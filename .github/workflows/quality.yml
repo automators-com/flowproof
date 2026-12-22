@@ -39,8 +39,19 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
+      # The browser E2E suites run too (FLOWPROOF_E2E), as they do in the
+      # `web E2E` job of ci.yml: without them the commands they drive
+      # (`record`, `run`) read as far less tested than they are. One test at
+      # a time, since each launches its own Chromium. A test that fails does
+      # not stop the measurement; ci.yml is what gates on them.
       - name: test with coverage
-        run: cargo llvm-cov --workspace --all-features --json --summary-only --output-path coverage.json
+        run: >-
+          cargo llvm-cov --workspace --all-features --no-fail-fast --ignore-run-fail
+          --json --summary-only --output-path coverage.json
+          -- --test-threads=1
+        env:
+          FLOWPROOF_E2E: "1"
+          CHROME: /usr/bin/google-chrome
       - name: line-by-line report
         run: cargo llvm-cov report --html --output-dir coverage-report
       - name: summary
