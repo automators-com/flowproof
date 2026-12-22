@@ -1,0 +1,1 @@
+No user-visible change: the end of a recording (joining the screen-recording times, dropping superseded steps, the header's app block and writing the trace) moved out of `record_steps` into functions of their own. Leave this line out of the changelog.
