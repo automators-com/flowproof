@@ -1130,3 +1130,86 @@ fn a_recorded_agent_flow_replays_in_directory_mode() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ---- `flowproof run` on one agent flow: refusals and what it reports ----
+
+/// An agent flow replays its cassette whole, so a step range is refused
+/// before anything runs. No cassette is needed to be told so.
+#[test]
+fn a_step_range_does_not_apply_to_an_agent_flow() {
+    let dir = work_dir("no-range");
+    let agent_py = dir.join("agent.py");
+    std::fs::write(&agent_py, FAKE_AGENT).expect("agent");
+    let spec = write_spec(&dir, &agent_py);
+
+    let code = flowproof_cli::run_cli(["run", "--from", "1", spec.to_str().expect("utf8")]);
+    assert_eq!(code, 2, "an error, not a failed flow");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_agent_flow_with_no_cassette_is_an_error() {
+    let dir = work_dir("no-cassette");
+    let agent_py = dir.join("agent.py");
+    std::fs::write(&agent_py, FAKE_AGENT).expect("agent");
+    let spec = write_spec(&dir, &agent_py);
+
+    let code = flowproof_cli::run_cli(["run", spec.to_str().expect("utf8")]);
+    assert_eq!(
+        code, 2,
+        "nothing was recorded, so there is nothing to replay"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// One agent flow run on its own gets its suite's hooks, like any other flow,
+/// and reports as JSON when asked. A flow whose assertion no longer holds
+/// against the cassette fails the run (exit 1) in both renderings.
+#[test]
+fn a_single_agent_run_fires_the_suite_hooks_and_fails_on_a_changed_assertion() {
+    let _env = lock_env();
+    let dir = work_dir("single-run");
+    let agent_py = dir.join("agent.py");
+    std::fs::write(&agent_py, FAKE_AGENT).expect("agent");
+    let spec = write_spec(&dir, &agent_py);
+    let spec_arg = spec.to_str().expect("utf8");
+
+    std::env::set_var("FLOWPROOF_AGENT_UPSTREAM", fake_model());
+    let code = flowproof_cli::run_cli(["record", "--allow-exec", spec_arg]);
+    assert_eq!(code, 0, "recording an agent flow should succeed");
+    std::env::remove_var("FLOWPROOF_AGENT_UPSTREAM");
+    std::env::remove_var("OPENAI_BASE_URL");
+
+    // The hooks arrive after the recording, so only the replays fire them.
+    let before = dir.join("before-ran");
+    let after = dir.join("after-ran");
+    std::fs::write(
+        dir.join("suite.yaml"),
+        format!(
+            "before_each: touch {}\nafter_each: touch {}\n",
+            before.display(),
+            after.display()
+        ),
+    )
+    .expect("suite");
+
+    let code = flowproof_cli::run_cli(["run", "--json", "--allow-exec", spec_arg]);
+    assert_eq!(code, 0, "the cassette replays");
+    assert!(before.exists(), "before_each ran for the single flow");
+    assert!(after.exists(), "after_each ran for the single flow");
+
+    // The same cassette, a spec that now asserts something it never said.
+    let changed = std::fs::read_to_string(&spec)
+        .expect("spec")
+        .replace("reply contains sunny", "reply contains snowing");
+    std::fs::write(&spec, changed).expect("spec");
+
+    let code = flowproof_cli::run_cli(["run", "--json", "--allow-exec", spec_arg]);
+    assert_eq!(code, 1, "a failed flow, reported as JSON");
+    let code = flowproof_cli::run_cli(["run", "--allow-exec", spec_arg]);
+    assert_eq!(code, 1, "a failed flow, reported as text");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
