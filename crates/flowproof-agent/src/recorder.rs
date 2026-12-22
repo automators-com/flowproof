@@ -1,7 +1,6 @@
 //! Rule-based recording: perform each resolved step's existence check
 //! against the live application and write a v1 trace.
 
-use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
@@ -20,6 +19,7 @@ use crate::rules::{
 use crate::spec::FlowSpec;
 
 mod assertions;
+mod finish;
 
 /// Which authoring backend records a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -5317,16 +5317,7 @@ fn record_steps<D: AppDriver, C: ModelClient>(
     // heal's before/after frames show the wrong moment. A dropped step takes
     // its span with it; its frames stay in the bundle, referenced by nothing.
     let recording = recorder.and_then(|recorder| recorder.finish_with_driver(driver));
-    if let Some(recording) = &recording {
-        for step in &mut steps {
-            if let Some(timing) = recording.steps.iter().find(|t| t.id == step.id) {
-                step.artifacts.recording = Some(flowproof_trace::format::StepRecording {
-                    start_ms: timing.start_ms,
-                    end_ms: timing.end_ms,
-                });
-            }
-        }
-    }
+    finish::join_recording_times(&mut steps, recording.as_ref());
 
     // Drop the superseded writes and renumber what remains, so the trace reads
     // as the sequence that WORKED - not the fumble on the way. The step ids
@@ -5336,15 +5327,7 @@ fn record_steps<D: AppDriver, C: ModelClient>(
     // corrected value was typed, and only the record of the refused keystrokes
     // is removed.
     if !superseded_steps.is_empty() {
-        let mut kept = Vec::with_capacity(steps.len());
-        for (index, mut step) in steps.into_iter().enumerate() {
-            if superseded_steps.contains(&index) {
-                continue;
-            }
-            step.id = format!("s{:04}", kept.len() + 1);
-            kept.push(step);
-        }
-        steps = kept;
+        steps = finish::drop_superseded(steps, &superseded_steps);
     }
 
     // STORE-GUARD: scan the in-memory corpus BEFORE any trace is minted, by
@@ -5390,59 +5373,7 @@ fn record_steps<D: AppDriver, C: ModelClient>(
             path: None,
             hash: None,
         }),
-        app: AppInfo {
-            name: spec.app.id().to_string(),
-            adapter: match spec.app.id() {
-                "web" => flowproof_trace::format::Adapter::Web,
-                "sap" => flowproof_trace::format::Adapter::SapCom,
-                "vision" => flowproof_trace::format::Adapter::Vision,
-                "api" => flowproof_trace::format::Adapter::Api,
-                _ => flowproof_trace::format::Adapter::Uia,
-            },
-            // THE header slot for a window title, whichever spec key
-            // supplied it. A mapping-form `app:` stores its title RAW so a
-            // `${VAR}` resolves again at replay; the registry path keeps
-            // recording the resolved target name it always did.
-            window_title: match spec.app.launch_parts() {
-                Some((_, window_title)) => Some(window_title.to_string()),
-                None => (!target.window_name.is_empty()).then(|| target.window_name.to_string()),
-            },
-            command: spec
-                .app
-                .launch_parts()
-                .map(|(command, _)| command.to_string()),
-            // What was APPLIED, not what was asked for: a spec that gave
-            // no position still pins the one the window actually got.
-            geometry: applied_geometry.clone(),
-            // If the spec URL (or SAP connection) carries `${VAR}` refs, the
-            // header stores them RAW (resolved again at each replay);
-            // otherwise the resolved launch value (absolute file:// paths
-            // included). For `app: sap` this field carries the connection
-            // description — how replay reaches the same system.
-            url: match spec.app.id() {
-                "web" => Some(
-                    spec.url
-                        .as_ref()
-                        .filter(|u| flowproof_trace::secret::has_refs(u))
-                        .cloned()
-                        .unwrap_or_else(|| target.command.clone()),
-                ),
-                "sap" => spec
-                    .connection
-                    .as_ref()
-                    .filter(|c| flowproof_trace::secret::has_refs(c))
-                    .cloned()
-                    .or_else(|| (!target.command.is_empty()).then(|| target.command.clone())),
-                _ => None,
-            },
-            // RAW, like every other header identity: a `${VAR}` stays a
-            // reference so it resolves fresh at replay. The password has no
-            // header field at all — it never leaves the spec.
-            login_user: spec.login.as_ref().map(|login| login.user.clone()),
-            // Single-surface flows keep the header-level `browser` field.
-            browser: None,
-            version: None,
-        },
+        app: finish::app_info(spec, &target, applied_geometry.clone()),
         // Single-surface recording mints no surface map; the multi-surface
         // record path is its own slice (docs/multi-surface.md).
         apps: Default::default(),
@@ -5483,30 +5414,10 @@ fn record_steps<D: AppDriver, C: ModelClient>(
             login_user: None,
             version: None,
         };
-        header.apps = spec
-            .apps
-            .iter()
-            .map(|(name, s)| {
-                let mut info = surface_app_info(s);
-                // What was APPLIED at the surface's first activation.
-                info.geometry = surface_geometry.get(name).cloned();
-                (name.clone(), info)
-            })
-            .collect();
+        header.apps = finish::surface_apps(spec, &surface_geometry);
     }
 
-    let io_err = |source: std::io::Error| RecordError::Io {
-        path: out.display().to_string(),
-        source,
-    };
-    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(io_err)?;
-    }
-    let mut file = std::fs::File::create(out).map_err(io_err)?;
-    writeln!(file, "{}", serde_json::to_string(&header)?).map_err(io_err)?;
-    for step in &steps {
-        writeln!(file, "{}", serde_json::to_string(step)?).map_err(io_err)?;
-    }
+    finish::write_trace(out, &header, &steps)?;
 
     Ok(RecordSummary {
         trace_path: out.to_path_buf(),
