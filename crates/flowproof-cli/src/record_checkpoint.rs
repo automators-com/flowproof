@@ -1,7 +1,7 @@
 //! The saved state of a recording that stopped part-way: the steps that
 //! passed, the step it is stuck on, and the notes given to the model.
 
-use crate::without_full_stop;
+use crate::repair_loop::without_full_stop;
 use flowproof_agent::FlowSpec;
 use std::path::{Path, PathBuf};
 
