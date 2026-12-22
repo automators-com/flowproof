@@ -204,3 +204,62 @@ fn a_kept_browser_flag_on_a_flow_with_no_browser_is_noted_and_the_flow_runs() {
     assert!(stdout(&out).contains("PASS: two checks"));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// `--leave-open` keeps one browser. A flow recorded across several apps has
+/// more than one surface, so the flag is refused before anything runs. The
+/// trace here is a recorded one whose header is given a second surface by
+/// hand: recording a real multi-surface flow needs the apps themselves.
+#[test]
+fn a_kept_browser_flag_is_refused_for_a_flow_recorded_across_several_apps() {
+    let (dir, base, _status) = recorded("kept-multi");
+    let trace_path = dir.join("two.trace.jsonl");
+    let trace = std::fs::read_to_string(&trace_path).expect("trace");
+    let (header, steps) = trace.split_once('\n').expect("a header line, then steps");
+    let mut header: serde_json::Value = serde_json::from_str(header).expect("header is JSON");
+    header["apps"] = serde_json::json!({ "portal": header["app"].clone() });
+    std::fs::write(&trace_path, format!("{header}\n{steps}")).expect("trace");
+
+    let out = flowproof(
+        &dir,
+        &base,
+        &["run", "--leave-open", "kept.json", "two.flow.yaml"],
+    );
+
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = stderr(&out);
+    assert!(
+        stderr.contains("keep a single web flow's browser, not a multi-surface"),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// With `--json` the note about a flow with no browser is left out, so that
+/// stdout stays one JSON document and stderr stays quiet for the caller.
+#[test]
+fn a_kept_browser_flag_with_json_prints_only_the_report() {
+    let (dir, base, _status) = recorded("kept-json");
+
+    let out = flowproof(
+        &dir,
+        &base,
+        &[
+            "run",
+            "--json",
+            "--leave-open",
+            "kept.json",
+            "two.flow.yaml",
+        ],
+    );
+
+    assert!(out.status.success(), "{out:?}");
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout(&out)).expect("stdout is one JSON document");
+    assert_eq!(report["report"]["passed"], true, "{report}");
+    assert!(
+        !stderr(&out).contains("only change web flows"),
+        "{}",
+        stderr(&out)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
