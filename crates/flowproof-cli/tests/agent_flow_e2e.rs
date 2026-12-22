@@ -1213,3 +1213,166 @@ fn a_single_agent_run_fires_the_suite_hooks_and_fails_on_a_changed_assertion() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ---- `flowproof record` on one agent flow: JSON, and a typed conversation ----
+
+#[test]
+fn an_agent_recording_reports_as_json() {
+    let _env = lock_env();
+    let dir = work_dir("record-json");
+    let agent_py = dir.join("agent.py");
+    std::fs::write(&agent_py, FAKE_AGENT).expect("agent");
+    let spec = write_spec(&dir, &agent_py);
+
+    std::env::set_var("FLOWPROOF_AGENT_UPSTREAM", fake_model());
+    let code = flowproof_cli::run_cli([
+        "record",
+        "--json",
+        "--allow-exec",
+        spec.to_str().expect("utf8"),
+    ]);
+    std::env::remove_var("FLOWPROOF_AGENT_UPSTREAM");
+    std::env::remove_var("OPENAI_BASE_URL");
+
+    assert_eq!(code, 0, "recording an agent flow should succeed");
+    assert!(dir.join("weather.trace.jsonl").exists(), "the cassette");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `--agent-conversation` fills in the flow's one `conversation: interactive`
+/// step. A flow without that step has nowhere to put what is typed.
+#[test]
+fn a_typed_conversation_needs_its_placeholder_step() {
+    let dir = work_dir("no-placeholder");
+    let agent_py = dir.join("agent.py");
+    std::fs::write(&agent_py, FAKE_AGENT).expect("agent");
+    let spec = write_spec(&dir, &agent_py);
+    let before = std::fs::read_to_string(&spec).expect("spec");
+
+    let code = flowproof_cli::run_cli([
+        "record",
+        "--agent-conversation",
+        "--allow-exec",
+        spec.to_str().expect("utf8"),
+    ]);
+
+    assert_eq!(code, 2, "an error before anything starts");
+    assert_eq!(
+        std::fs::read_to_string(&spec).expect("spec"),
+        before,
+        "the flow file is left as it was"
+    );
+    assert!(!dir.join("weather.trace.jsonl").exists(), "no cassette");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A model that answers each request with the next of `replies`, in the
+/// chat-completions shape.
+fn scripted_model(replies: Vec<&'static str>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for reply in replies {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let _ = read_http_request(&mut stream);
+            let body = serde_json::json!({
+                "choices": [{"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": reply}}]
+            })
+            .to_string();
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// An agent that takes its first message from `FLOWPROOF_PROMPT` and each
+/// later one as a JSON line on stdin, until stdin closes.
+const TYPED_CONVERSATION_AGENT: &str = r#"
+import json, os, sys, urllib.request
+
+base = os.environ["OPENAI_BASE_URL"]
+messages = [{"role": "user", "content": os.environ["FLOWPROOF_PROMPT"]}]
+
+def call():
+    payload = json.dumps({"model": "gpt-4o", "messages": messages, "tools": []}).encode()
+    request = urllib.request.Request(
+        base + "/chat/completions", data=payload,
+        headers={"content-type": "application/json"},
+    )
+    with urllib.request.urlopen(request) as response:
+        body = json.load(response)
+    message = body["choices"][0]["message"]
+    messages.append({"role": "assistant", "content": message.get("content") or ""})
+
+call()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    delivery = json.loads(line)
+    messages.append({"role": "user", "content": delivery["prompt"]})
+    call()
+"#;
+
+/// The whole of `record --agent-conversation --json` through the binary: two
+/// messages typed on stdin, then `done`. The flow file's placeholder becomes
+/// what was typed, and the JSON result counts the two messages.
+#[test]
+fn a_typed_conversation_is_recorded_through_the_cli() {
+    let dir = work_dir("typed");
+    let agent_py = dir.join("agent.py");
+    std::fs::write(&agent_py, TYPED_CONVERSATION_AGENT).expect("agent");
+    let spec = dir.join("cancel.flow.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            "name: Cancel with confirmation\napp: agent\nagent:\n  command: python3 \"{}\"\n\
+             steps:\n  - conversation: interactive\n",
+            agent_py.display()
+        ),
+    )
+    .expect("spec");
+    let upstream = scripted_model(vec!["Are you sure?", "Cancelled."]);
+
+    let mut child = std::process::Command::new(FLOWPROOF_BIN)
+        .args(["record", "--agent-conversation", "--json", "--allow-exec"])
+        .arg(&spec)
+        .env("FLOWPROOF_AGENT_UPSTREAM", &upstream)
+        .env("FLOWPROOF_NO_UPDATE_CHECK", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run flowproof");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"Please cancel my order A-4471.\nYes, confirm.\ndone\n")
+        .expect("type the conversation");
+    let out = child.wait_with_output().expect("flowproof exits");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(stdout.contains("Agent> Cancelled."), "{stdout}");
+    assert!(stdout.contains("\"deliveries\":2"), "{stdout}");
+    let rewritten = std::fs::read_to_string(&spec).expect("spec");
+    assert!(
+        !rewritten.contains("conversation: interactive"),
+        "{rewritten}"
+    );
+    assert!(rewritten.contains("user: Yes, confirm."), "{rewritten}");
+    std::fs::remove_dir_all(&dir).ok();
+}
