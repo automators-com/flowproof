@@ -8311,6 +8311,73 @@ steps:
         assert!(!actual.is_empty(), "says why the cell could not be read");
     }
 
+    /// What a recording that must be refused as a secret-leak failure says.
+    fn secret_leak_refusal(result: Result<RecordSummary, RecordError>) -> String {
+        match result.expect_err("the recording must be refused") {
+            RecordError::SecretLeak(reason) => reason,
+            other => panic!("expected SecretLeak, got {other:?}"),
+        }
+    }
+
+    /// A desktop app has no output the scan can read. A flow that asks for the
+    /// scan there is refused before the app is launched and before any trace
+    /// is written: a control that cannot be checked must not pass.
+    #[test]
+    fn a_secret_leak_check_is_refused_on_an_app_with_no_readable_output() {
+        let spec = FlowSpec::parse(
+            "name: Leak\napp: calc\nsteps:\n  - assert_no_secret_leak: ${FP_TEST_NO_SUCH_SECRET}\n",
+        )
+        .expect("spec parses");
+        let mut driver = MockAppDriver::new(&[]);
+        let dir = std::env::temp_dir().join("fp-leak-no-corpus");
+        let out = dir.join("t.trace.jsonl");
+        let result = record(&spec, &mut driver, &out);
+        let written = out.exists();
+        std::fs::remove_dir_all(&dir).ok();
+
+        let reason = secret_leak_refusal(result);
+        assert!(
+            reason.contains("`app: calc`"),
+            "names the app kind: {reason}"
+        );
+        assert!(
+            driver.launched.is_none(),
+            "refused before the app is launched"
+        );
+        assert!(!written, "no trace is written");
+    }
+
+    /// The same refusal for a flow that drives several apps, where which
+    /// app's output the scan would read is not defined. The parser keeps such
+    /// a step out of a multi-surface flow's top level, so this builds the flow
+    /// by hand: the recorder must refuse on its own account too.
+    #[test]
+    fn a_secret_leak_check_is_refused_on_a_multi_surface_flow() {
+        let mut spec = FlowSpec::parse(
+            "name: Two surfaces\napps:\n  gui: {app: sap, connection: TS3}\n  \
+             portal: {app: web, url: 'http://x'}\nsteps:\n  - in: gui\n    \
+             steps: [Go to /nVA01]\n  - in: portal\n    steps: [Click \"Search\"]\n",
+        )
+        .expect("spec parses");
+        spec.steps.push(crate::spec::SpecStep::AssertNoSecretLeak {
+            assert_no_secret_leak: vec!["${FP_TEST_NO_SUCH_SECRET}".to_string()],
+        });
+        let mut driver = MockAppDriver::new(&[]);
+        let dir = std::env::temp_dir().join("fp-leak-multi");
+        let out = dir.join("t.trace.jsonl");
+        let result = record(&spec, &mut driver, &out);
+        let written = out.exists();
+        std::fs::remove_dir_all(&dir).ok();
+
+        let reason = secret_leak_refusal(result);
+        assert!(reason.contains("multi-surface"), "says why: {reason}");
+        assert!(
+            driver.launched.is_none(),
+            "refused before anything is launched"
+        );
+        assert!(!written, "no trace is written");
+    }
+
     #[test]
     fn failing_assert_aborts_recording() {
         let spec = FlowSpec::parse(CALC_SPEC).expect("spec parses");
