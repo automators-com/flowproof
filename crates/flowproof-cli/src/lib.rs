@@ -9,6 +9,7 @@ pub mod config;
 mod doctor;
 mod drivers;
 mod exec_guard;
+mod export;
 mod mcp_codex;
 mod mcp_install;
 mod mcp_server;
@@ -42,6 +43,7 @@ pub use exec_guard::allow_suite_exec;
 pub(crate) use exec_guard::guard_spec_exec;
 #[cfg(test)]
 use exec_guard::{decide_suite_exec, exec_env_opt_in, spec_exec_refusal, suite_exec_refusal};
+use export::cmd_export;
 use record::{cmd_record, load_prepared_spec, record_failure_result, RecordOptions};
 #[cfg(test)]
 use record::{failure_hint, failure_kind, record_failure_json, setup_failure_json};
@@ -908,30 +910,6 @@ pub fn default_values_path(spec: &Path) -> PathBuf {
             .unwrap_or(&stem)
     });
     spec.with_file_name(format!("{base}.values.yaml"))
-}
-
-/// `flowproof export <trace|spec>`: convert a trace to another tool's test
-/// format. Warnings go to stderr so stdout stays a clean document to pipe.
-fn cmd_export(path: &Path, format: ExportFormat, out: Option<&Path>) -> Result<u8, String> {
-    let is_spec = path.extension().is_some_and(|e| e == "yaml" || e == "yml");
-    let trace = if is_spec {
-        default_trace_path(path)
-    } else {
-        path.to_path_buf()
-    };
-    let (header, steps) = flowproof_replay::load_trace(&trace).map_err(|e| e.to_string())?;
-    let ExportFormat::ToscaJson = format;
-    let export = flowproof_trace::tosca::export(&header, &steps)?;
-    for warning in &export.warnings {
-        eprintln!("warning: {warning}");
-    }
-    let rendered = serde_json::to_string_pretty(&export.testcase).map_err(|e| e.to_string())?;
-    match out {
-        Some(out) => std::fs::write(out, rendered + "\n")
-            .map_err(|e| format!("cannot write {}: {e}", out.display()))?,
-        None => println!("{rendered}"),
-    }
-    Ok(EXIT_PASS)
 }
 
 fn cmd_author_from_doc(
