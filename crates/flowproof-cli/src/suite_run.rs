@@ -1,13 +1,14 @@
 //! `flowproof run <folder>`: run every flow in a folder as one suite.
 
 use crate::drivers::{record_driver, replay_with_retries, ReplayOutput};
+use crate::run::RunOptions;
 use crate::run_context::{
     apply_env_from, apply_suite_env, apply_values_context, run_hook, ValuesArgs,
 };
 use crate::run_record::{flow_record_from_report, write_run_record};
 use crate::{
-    agent_flow, config, default_trace_path, suite, suite_checkpoint, AuthorArg, RunOptions,
-    EXIT_ERROR, EXIT_FAIL, EXIT_PASS,
+    agent_flow, config, default_trace_path, suite, suite_checkpoint, AuthorArg, EXIT_ERROR,
+    EXIT_FAIL, EXIT_PASS,
 };
 use flowproof_agent::FlowSpec;
 use std::path::{Path, PathBuf};
