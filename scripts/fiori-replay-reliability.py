@@ -77,7 +77,7 @@ def failure_detail(report: dict | None, run_err: str, code: int) -> str:
     """The real reason a run failed - a step's own `detail`, not stderr.
 
     `flowproof run` always eprintln!s "wrote run record -> <path>" after
-    writing its run record, pass or fail (crates/flowproof-cli/src/lib.rs).
+    writing its run record, pass or fail (crates/flowproof-cli/src/run_record.rs).
     That line was going through as the "error" for any failure that didn't
     also crash the process, burying the actual driver/assertion message that
     lives on the first non-passed step in the parsed report instead.

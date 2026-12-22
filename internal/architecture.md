@@ -72,7 +72,7 @@ flowchart TD
 | `flowproof-agent` | Reading a spec, turning each step into actions, performing them and writing the trace; heal and repair; drafting a spec from a document, video or source code | `spec.rs`, `rules.rs`, `recorder.rs` |
 | `flowproof-replay` | Replaying a trace step by step and writing the run record | `lib.rs`, `report.rs` |
 | `flowproof-adapters` | A driver per kind of app, and everything for testing an AI agent: the model proxy, MCP stand-ins, network containment | `web.rs`, `agent_proxy.rs` |
-| `flowproof-cli` | The `flowproof` commands, picking the driver, suites, config, the MCP server | `lib.rs` (`Command`, `driver_for`) |
+| `flowproof-cli` | The `flowproof` commands, picking the driver, suites, config, the MCP server | `lib.rs` (sends each command to its file), `args.rs` (`Command`), `drivers.rs` (`driver_for`), one file per command (`record.rs`, `run.rs`, `suite_run.rs`, `heal.rs`, `audit.rs`, `author.rs`, `export.rs`) |
 | `flowproof-python` | The `flowproof._native` module the Python SDK wraps | `lib.rs` |
 
 ## Record
@@ -112,7 +112,7 @@ got stuck on.
 
 ## Drivers
 
-`driver_for` in `flowproof-cli/src/lib.rs` picks one from the spec's `app:`.
+`driver_for` in `flowproof-cli/src/drivers.rs` picks one from the spec's `app:`.
 
 | `app:` | Driver | File | Runs on |
 |---|---|---|---|
@@ -151,7 +151,7 @@ it is where an agent flow's record and run are tied together.
 | How a step is found or checked during a run | `flowproof-replay/src/lib.rs` |
 | How one kind of app is driven | its file under Drivers above |
 | A field in the trace | `flowproof-trace/src/format.rs`, with `docs/trace-format.md` and `crates/flowproof-trace/schema/` in the same commit |
-| A command or a flag | `flowproof-cli/src/lib.rs` |
+| A command or a flag | `flowproof-cli/src/args.rs` (the definition), `lib.rs` (which function it calls), then the command's own file |
 | What a run writes to disk | `flowproof-replay/src/report.rs`, `runrecord.rs` |
 | How a model is called | `flowproof-agent/src/llm.rs`, `acp/` |
 | The tools `flowproof mcp` serves | `flowproof-cli/src/mcp_tools.rs` |

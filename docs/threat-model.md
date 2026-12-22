@@ -145,7 +145,7 @@ never to deny them; this is deliberate (module doc,
 **A person's note and a stuck step's history (`record --resume --note`)**:
 when a recording stops at a step, `<flow>.checkpoint.json` keeps how it
 stopped and what repair answered (`stuck` in `Checkpoint`,
-`crates/flowproof-cli/src/lib.rs`), each entry cut to one bounded line. An
+`crates/flowproof-cli/src/record_checkpoint.rs`), each entry cut to one bounded line. An
 error can quote the screen, so this is the same class of text the failure
 report and `<flow>.repair.json` already hold. On the next `--resume` those
 lines, and the text passed as `--note`, are added to the prompts of that one
@@ -408,7 +408,7 @@ and destructive-filesystem syscalls* remain constrained, but that is not the
 same guarantee as the process being terminated. `env_from` (suite manifests)
 and `agent.command` are documented in-repo as an execute-arbitrary-code trust
 surface equivalent to spec-authored commands, run via `sh -c` with no
-timeout at all (`flowproof-cli/src/lib.rs`, `apply_env_from`), not sandboxed,
+timeout at all (`flowproof-cli/src/run_context.rs`, `apply_env_from`), not sandboxed,
 by design, since a suite author is trusted to write their own data-setup
 command.
 
