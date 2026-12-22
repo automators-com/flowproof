@@ -200,6 +200,44 @@ fn pause_resume_retains_exports_and_never_reexecutes_confirmed_stages() {
     );
 }
 
+/// Without `--json`, a resumed run names each flow it did not run again, and
+/// runs only what is left.
+#[test]
+fn a_resumed_run_says_which_flows_it_did_not_run_again() {
+    let f = Fixture::new("resume-text");
+    let first = f.run(&["--stop-after", "create.flow.yaml"]);
+    assert_eq!(
+        first.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    f.requests.lock().expect("fixture state lock").clear();
+
+    let resumed = f
+        .command()
+        .args(["run", ".", "--checkpoint", "progress.json", "--resume"])
+        .output()
+        .expect("fixture operation succeeds");
+
+    assert_eq!(
+        resumed.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&resumed.stdout);
+    assert!(
+        stdout.contains("[RESUMED] create (previously confirmed; not executed)"),
+        "{stdout}"
+    );
+    assert_eq!(
+        *f.requests.lock().expect("fixture state lock"),
+        vec![format!("/verify/{ORDER_ID}")],
+        "only the flow that was left runs"
+    );
+}
+
 #[test]
 fn changed_inputs_and_corrupted_or_locked_checkpoints_fail_before_replay() {
     let f = Fixture::new("integrity");
