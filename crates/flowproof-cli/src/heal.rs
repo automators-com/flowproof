@@ -1,9 +1,10 @@
 //! `flowproof heal`: propose a repair for a flow whose app changed.
 
+use crate::args::AuthorArg;
 use crate::drivers::record_driver;
 use crate::record::{load_prepared_spec, record_failure_result};
 use crate::run_context::ValuesArgs;
-use crate::{config, default_trace_path, AuthorArg, EXIT_FAIL, EXIT_PASS};
+use crate::{config, default_trace_path, EXIT_FAIL, EXIT_PASS};
 use flowproof_agent::FlowSpec;
 use std::path::{Path, PathBuf};
 

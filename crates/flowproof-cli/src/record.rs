@@ -1,5 +1,6 @@
 //! `flowproof record`: record one flow and report how it went.
 
+use crate::args::AuthorArg;
 use crate::drivers::record_driver;
 use crate::exec_guard::guard_launch_exec;
 use crate::record_checkpoint::{
@@ -14,7 +15,7 @@ use crate::run_context::{
     apply_suite_context, apply_values_context, dereference_identity, EnvOverlay, ValuesArgs,
 };
 use crate::suite_run::MissingTrace;
-use crate::{agent_flow, default_trace_path, suite_checkpoint, AuthorArg, EXIT_ERROR, EXIT_PASS};
+use crate::{agent_flow, default_trace_path, suite_checkpoint, EXIT_ERROR, EXIT_PASS};
 use flowproof_agent::FlowSpec;
 use std::path::{Path, PathBuf};
 

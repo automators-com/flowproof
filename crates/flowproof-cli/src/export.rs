@@ -1,6 +1,7 @@
 //! `flowproof export`: write a recorded flow in another tool's format.
 
-use crate::{default_trace_path, ExportFormat, EXIT_PASS};
+use crate::args::ExportFormat;
+use crate::{default_trace_path, EXIT_PASS};
 use std::path::Path;
 
 /// `flowproof export <trace|spec>`: convert a trace to another tool's test
