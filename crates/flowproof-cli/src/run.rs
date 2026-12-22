@@ -1,5 +1,6 @@
 //! `flowproof run <flow>`: replay one flow and report each step.
 
+use crate::args::AuthorArg;
 use crate::drivers::{replay_with_retries, ReplayOutput};
 use crate::run_context::{
     apply_suite_context, apply_values_context, dereference_identity, run_hook, ValuesArgs,
@@ -9,8 +10,7 @@ use crate::run_record::{
 };
 use crate::suite_run::{run_suite_with_author, MissingTrace};
 use crate::{
-    agent_flow, default_trace_path, kept_browser_requested, suite_checkpoint, AuthorArg, EXIT_FAIL,
-    EXIT_PASS,
+    agent_flow, default_trace_path, kept_browser_requested, suite_checkpoint, EXIT_FAIL, EXIT_PASS,
 };
 use flowproof_agent::FlowSpec;
 use flowproof_replay::StepStatus;
