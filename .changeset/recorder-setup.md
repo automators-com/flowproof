@@ -1,0 +1,1 @@
+No user-visible change: the start of a recording (the secret-leak refusals, staging the session, logins, mocks and browser settings, launching the app, sizing the window and starting the screen recording) moved out of `record_steps` into functions of their own. Leave this line out of the changelog.
