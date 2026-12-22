@@ -98,6 +98,24 @@ results here. Redirect to a file and read the status, or use `${PIPESTATUS[0]}`.
   behaviour, find the docs that described the old behaviour.
 - Keep pull requests small. Over ~400 changed lines `scripts/gate/ratchets.sh`
   refuses it, on the grounds that review stops working at that size.
+- **Tests live under `tests/`, not in the file they test.** A source file holds
+  logic. Its unit tests go in `crates/<crate>/tests/unit/`, at the same relative
+  path the source file has under `src/`, and the source file ends with a pointer
+  to them:
+
+  ```rust
+  #[cfg(test)]
+  #[path = "../tests/unit/recorder.rs"]
+  mod tests;
+  ```
+
+  The path is relative to the source file's folder. The tests are still that
+  file's `tests` module, so `use super::*` and private items work as they did
+  inline. `tests/unit/` has no `main.rs`, so Cargo builds no extra test target.
+  `crates/flowproof-agent/src/recorder.rs` is the example. New tests go there.
+  Most files still carry an inline `mod tests { … }`: move the block when you
+  work on the file, as its own pull request, lines unchanged and then
+  `cargo fmt`. A move that size is over the 400-line cap, so a human approves it.
 
 ## CI
 
