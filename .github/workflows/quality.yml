@@ -9,6 +9,11 @@ name: quality
 # file, so a change to the workflow is proven before it merges.
 on:
   workflow_dispatch:
+    inputs:
+      e2e:
+        description: Count the browser E2E suites too (about twice as long)
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/quality.yml
@@ -22,6 +27,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # A pull request that changes this file proves both halves.
+  E2E: ${{ github.event_name == 'pull_request' || inputs.e2e == true }}
 
 # No rust-cache in either job: a run is rare, and its instrumented build
 # would take cache space the CI workflow's jobs restore from on every push.
@@ -39,14 +46,36 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-      - name: test with coverage
-        run: cargo llvm-cov --workspace --all-features --json --summary-only --output-path coverage.json
-      - name: line-by-line report
-        run: cargo llvm-cov report --html --output-dir coverage-report
+      - name: unit and integration tests, with coverage
+        run: cargo llvm-cov --no-report --workspace --all-features
+      # The browser E2E tests skip themselves unless FLOWPROOF_E2E is set, so
+      # without this step the commands they drive (`record`, `run`) read as
+      # less tested than they are. Only the test files that read the variable
+      # run here, one test at a time, since each launches its own Chromium.
+      # A test that fails does not stop the measurement: ci.yml is what gates
+      # on them, and some of these files are in no ci.yml job at all.
+      - name: browser E2E suites, with coverage
+        if: env.E2E == 'true'
+        env:
+          FLOWPROOF_E2E: "1"
+          CHROME: /usr/bin/google-chrome
+        run: |
+          for dir in crates/*/; do
+            tests=$( (grep -ls FLOWPROOF_E2E "$dir"tests/*.rs || true) | xargs -r -n1 basename | sed 's/\.rs$//; s/^/--test /' | tr '\n' ' ')
+            if [ -z "$tests" ]; then continue; fi
+            # shellcheck disable=SC2086
+            cargo llvm-cov --no-report -p "$(basename "$dir")" --all-features --ignore-run-fail $tests -- --test-threads=1
+          done
+      - name: reports
+        run: |
+          cargo llvm-cov report --json --summary-only --output-path coverage.json
+          cargo llvm-cov report --html --output-dir coverage-report
       - name: summary
         run: |
           {
             echo "## Test coverage"
+            echo
+            if [ "$E2E" = "true" ]; then echo "Browser E2E suites: counted."; else echo "Browser E2E suites: not counted (run with the \`e2e\` option to count them)."; fi
             echo
             jq -r '.data[0].totals | "**\(.lines.percent * 10 | round / 10)%** of lines (\(.lines.covered) of \(.lines.count)) and **\(.functions.percent * 10 | round / 10)%** of functions ran during the tests."' coverage.json
             echo
