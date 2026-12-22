@@ -1,0 +1,1 @@
+No user-visible change: the check that asks for consent before running a suite's or a flow's own commands moved from `flowproof-cli/src/lib.rs` into its own file, `flowproof-cli/src/exec_guard.rs`. Leave this line out of the changelog.
