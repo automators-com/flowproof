@@ -20,6 +20,7 @@ use crate::spec::FlowSpec;
 
 mod assertions;
 mod finish;
+mod setup;
 
 /// Which authoring backend records a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -3715,20 +3716,7 @@ fn record_steps<D: AppDriver, C: ModelClient>(
     // refused at execution (the same rule `assert_no_egress` follows), before
     // launching anything, so nothing is minted for a control that cannot be
     // checked. web and api are covered; agent never reaches this recorder.
-    if scan_secrets && multi {
-        // Which surfaces' output makes up the corpus is undecided design
-        // (docs/multi-surface.md) — refused, never a vacuous pass.
-        return Err(RecordError::SecretLeak(
-            "multi-surface flows have no defined secret-leak corpus yet; assert it in a \
-             single-surface flow of the suite"
-                .into(),
-        ));
-    }
-    if scan_secrets && !flowproof_trace::secret_scan::has_readable_corpus(spec.app.id()) {
-        return Err(RecordError::SecretLeak(
-            flowproof_trace::secret_scan::capability_error(spec.app.id()),
-        ));
-    }
+    setup::refuse_unscannable(spec, scan_secrets, multi)?;
     let target = if multi {
         // Unused: each surface launches from its own target, at activation.
         flowproof_driver::AppTarget {
@@ -3742,66 +3730,12 @@ fn record_steps<D: AppDriver, C: ModelClient>(
     // below) because the FIRST surface's pre-activation a few lines down
     // needs it too — empty at that point, same as before any step has run.
     let mut captures: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    // The session is an inline mapping by now: a `session: <name>` ref is
-    // dereferenced to its identity's inline setup at flow load, so record
-    // never sees an unresolved name.
-    if let Some(setup) = spec.session.as_ref().and_then(|s| s.inline()) {
-        let (cookies, local_storage) = setup.resolved()?;
-        driver.stage_session(flowproof_driver::WebSession {
-            cookies,
-            local_storage,
-        })?;
-    }
-    // Who this flow logs in as. Resolved here and again at every replay, so
-    // a `${VAR}` password is never frozen into the recording — and a literal
-    // one stays in the spec file, which is the only place it appears.
-    if let Some(login) = &spec.login {
-        driver.stage_credentials(login.resolved()?)?;
-    }
-    for (name, surface) in &spec.apps {
-        if let Some(login) = &surface.login {
-            driver.stage_surface_credentials(name, login.resolved()?)?;
-        }
-    }
-    if !spec.mock.is_empty() {
-        driver.stage_mocks(spec.mock.iter().map(web_mock_from_rule).collect())?;
-    }
-    if let Some(browser) = &recorded_browser(spec) {
-        if !browser.is_empty() {
-            driver.stage_browser(web_browser_from_setup(browser)?)?;
-        }
-    }
-    if multi {
-        // Lazy launch means the FIRST block's surface starts now anyway —
-        // activating it here (its block re-activates, an attach) gives env
-        // resolution below a real screen to read.
-        if let Some(crate::spec::SpecStep::InSurface { block }) = spec.steps.first() {
-            driver.activate_surface(&block.surface, &captures)?;
-        }
-    } else {
-        driver
-            .launch(&target.command, &target.window_name, LAUNCH_TIMEOUT)
-            .map_err(|e| e.masked(&[&spec_templates(spec)]))?;
-    }
+    setup::stage(driver, spec)?;
+    setup::launch(driver, spec, multi, &target, &captures)?;
     let recorded_setup = with_recorded_page_size(recorded_browser(spec), spec, driver);
     // Shape the window BEFORE the first step, so every frame and every
     // visual baseline in this recording sees the same geometry replay will.
-    let applied_geometry = match spec.window.as_ref().map(|w| w.config()) {
-        Some(config) => match (config.width, config.height) {
-            (Some(w), Some(h)) => {
-                let position = config.x.zip(config.y);
-                let (w, h, x, y) = driver.set_window_geometry(w, h, position)?;
-                Some(flowproof_trace::format::WindowGeometry {
-                    width: w,
-                    height: h,
-                    x,
-                    y,
-                })
-            }
-            _ => None,
-        },
-        None => None,
-    };
+    let applied_geometry = setup::apply_window_geometry(driver, spec)?;
     let (width, height) = driver.screen_size()?;
 
     // The authoring execution is itself recorded (review surface): frames
@@ -3809,23 +3743,7 @@ fn record_steps<D: AppDriver, C: ModelClient>(
     // the header. Recording being unavailable never blocks authoring.
     let trace_id = uuid::Uuid::new_v4().to_string();
     let bundle_rel = format!(".flowproof/recordings/{trace_id}");
-    let bundle_base = out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join(&bundle_rel);
-    let mut recorder = recording_options
-        .enabled()
-        .then(|| {
-            flowproof_driver::RunRecorder::with_options(
-                &bundle_base,
-                spec.redact.clone(),
-                recording_options,
-            )
-            .ok()
-        })
-        .flatten();
+    let mut recorder = setup::start_recorder(out, &bundle_rel, spec, recording_options);
 
     // Recording PERFORMS the flow once: buttons are really pressed and the
     // assert is checked against the live display, so a trace is only ever
