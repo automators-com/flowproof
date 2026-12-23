@@ -1,0 +1,1 @@
+No user-visible change: browser tests for the web adapter's form controls and pointer targets (checking a box, selecting several options, clicking at a point, modifier keys, table cell visibility). Leave this line out of the changelog.
