@@ -113,9 +113,15 @@ fn a_checkbox_is_set_to_the_state_asked_for() {
     let mut driver = open_fixture();
 
     driver.set_checked(&css("#agree"), true).expect("checks");
-    assert_eq!(driver.element_checked(&css("#agree")).unwrap(), Some(true));
+    assert_eq!(
+        driver.element_checked(&css("#agree")).expect("reads"),
+        Some(true)
+    );
     driver.set_checked(&css("#agree"), false).expect("unchecks");
-    assert_eq!(driver.element_checked(&css("#agree")).unwrap(), Some(false));
+    assert_eq!(
+        driver.element_checked(&css("#agree")).expect("reads"),
+        Some(false)
+    );
 }
 
 #[test]
