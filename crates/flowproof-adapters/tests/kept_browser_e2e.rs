@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flowproof_adapters::kept_browser::{self, ATTACH_ENV, LEAVE_OPEN_ENV};
 use flowproof_adapters::WebAppDriver;
@@ -137,6 +137,20 @@ fn alive(session_file: &Path) -> bool {
     kept_browser::read(session_file).is_ok_and(|session| session.is_alive())
 }
 
+/// Whether the browser stops answering within ten seconds. `close` asks it to
+/// quit, force-kills it after three seconds and returns without waiting for
+/// the kill to land, so it can still answer for a moment afterwards.
+fn stops(session: &kept_browser::KeptSession) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.is_alive() {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
 fn e2e_enabled() -> bool {
     std::env::var("FLOWPROOF_E2E").as_deref() == Ok("1")
 }
@@ -176,7 +190,7 @@ fn a_kept_browser_outlives_its_run_and_the_next_run_carries_on_in_it() {
 
     let session = kept_browser::read(&scene.session_file).expect("session file");
     kept_browser::close(&scene.session_file).expect("closes");
-    assert!(!session.is_alive(), "closing stops the browser");
+    assert!(stops(&session), "closing stops the browser");
     assert!(!scene.session_file.exists(), "and removes the file");
     assert!(!session.profile_dir.exists(), "and its profile");
 }
@@ -215,6 +229,7 @@ fn runs_a_kept_browser_cannot_serve_are_refused() {
     // A session file whose browser has gone.
     let session = kept_browser::read(&scene.session_file).expect("session file");
     kept_browser::close(&scene.session_file).expect("closes");
+    assert!(stops(&session), "closing stops the browser");
     kept_browser::write(&scene.session_file, &session).expect("writes");
     let gone = refused_driver();
     assert!(gone.contains("left open is gone"), "{gone}");
