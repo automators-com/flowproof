@@ -80,8 +80,9 @@ fn clear_env() {
     }
 }
 
-/// A page that counts, in localStorage, how often this browser has opened it.
-const PAGE: &str = r#"<!doctype html><html><body><div id="visits"></div>
+/// A page that counts, in localStorage, how often this browser has opened it,
+/// with a field to leave something in.
+const PAGE: &str = r#"<!doctype html><html><body><div id="visits"></div><input id="note">
     <script>
       localStorage.setItem('visits', String(Number(localStorage.getItem('visits') || 0) + 1));
       document.getElementById('visits').textContent = localStorage.getItem('visits');
@@ -106,15 +107,22 @@ fn serve() -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-/// Open `url` in a new driver and return how many visits the page counted.
-fn visit(url: &str) -> String {
+/// A new driver, launched on `url`.
+fn open(url: &str) -> WebAppDriver {
     let mut driver = WebAppDriver::new().expect("a browser is there");
     driver
         .launch(url, "", Duration::from_secs(30))
         .expect("page opens");
     driver
-        .read_text(&UiaSelector::css("#visits"))
-        .expect("reads")
+}
+
+fn read(driver: &mut WebAppDriver, css: &str) -> String {
+    driver.read_text(&UiaSelector::css(css)).expect("reads")
+}
+
+/// Open `url` in a new driver and return how many visits the page counted.
+fn visit(url: &str) -> String {
+    read(&mut open(url), "#visits")
 }
 
 /// Why no driver could be made, or empty if one was.
@@ -142,14 +150,28 @@ fn a_kept_browser_outlives_its_run_and_the_next_run_carries_on_in_it() {
     let url = serve();
 
     scene.leave_open();
-    assert_eq!(visit(&url), "1");
+    let mut first = open(&url);
+    first
+        .type_text(&UiaSelector::css("#note"), "carried")
+        .expect("types");
+    drop(first);
     assert!(
         alive(&scene.session_file),
         "the browser must still be there after its driver is gone"
     );
 
+    // An attached run carries on from the page the browser is on: it does
+    // not open the flow's url again, so the page was loaded once and still
+    // holds what the first run typed.
     scene.attach();
-    assert_eq!(visit(&url), "2", "the same browser, with what it stored");
+    let mut second = open(&url);
+    assert_eq!(read(&mut second, "#note"), "carried");
+    assert_eq!(
+        read(&mut second, "#visits"),
+        "1",
+        "the page was not reloaded"
+    );
+    drop(second);
     assert!(alive(&scene.session_file), "attaching does not close it");
 
     let session = kept_browser::read(&scene.session_file).expect("session file");
