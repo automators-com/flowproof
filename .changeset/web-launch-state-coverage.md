@@ -1,0 +1,1 @@
+No user-visible change: browser tests for what the web adapter sets up at launch and reports afterwards (a staged session, mocked requests, the console tail, an undeclared dialog, page loading, downloads). Leave this line out of the changelog.
