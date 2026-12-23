@@ -11,7 +11,8 @@ use flowproof_adapters::WebAppDriver;
 use flowproof_driver::{AppDriver, CellQuery, DriverError, FrameQuery, ScopeQuery, UiaSelector};
 
 /// - Two list items, "Order 7" and "Order 8", each with a `.pay` button.
-/// - A table with one row, "Order 7".
+/// - A table with one row, "Invoice 5". A table row is a container too, so
+///   it must not share its anchor with a list item.
 /// - `#off` is disabled, `#under` lies under `#over`, `#moving` never stops
 ///   moving and `#ghost` ignores the pointer.
 /// - `#stuck` is a checked box that cancels every click.
@@ -22,7 +23,7 @@ const FIXTURE: &str = r#"<!doctype html><html><head><style>
     </style></head><body style="margin:0">
     <ul><li>Order 7 <button class="pay">Pay</button></li>
         <li>Order 8 <button class="pay">Pay</button></li></ul>
-    <table><tr><th>Order</th><th>Total</th></tr><tr><td>Order 7</td><td>70</td></tr></table>
+    <table><tr><th>Order</th><th>Total</th></tr><tr><td>Invoice 5</td><td>70</td></tr></table>
     <button id="off" disabled>Off</button>
     <div style="position:relative;width:120px;height:40px">
       <button id="under" style="width:120px;height:40px">Under</button>
@@ -171,7 +172,7 @@ fn hint_readers_report_nothing_when_there_is_nothing_to_report() {
     // Not the kind of selector the reader is for.
     assert!(driver.cell_hints(&button).expect("reads").is_none());
     assert!(driver.scope_hints(&button).expect("reads").is_none());
-    let in_a_cell = cell("Total", "Order 7");
+    let in_a_cell = cell("Total", "Invoice 5");
     assert!(driver.a11y_hint(&in_a_cell).expect("reads").is_none());
     assert!(driver.selected_options(&frame).expect("reads").is_none());
     let desktop_only = not_for_the_web();
@@ -182,7 +183,7 @@ fn hint_readers_report_nothing_when_there_is_nothing_to_report() {
         .is_none());
 
     // The right kind, but nothing on the page matches.
-    let no_row = cell("Total", "Order 99");
+    let no_row = cell("Total", "Invoice 99");
     assert!(driver.cell_hints(&no_row).expect("reads").is_none());
     assert!(!driver.element_exists(&no_row).expect("looks"));
     let no_item = scoped("item", "Order 99", Some("Pay"));
