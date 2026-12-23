@@ -690,3 +690,182 @@ fn multiple_unclaimed_files_are_all_returned() {
     got.sort();
     assert_eq!(got, vec![&a, &b]);
 }
+
+fn bare_locator() -> super::WebLocator {
+    super::WebLocator {
+        css: None,
+        text: None,
+        nth: None,
+        cell: None,
+        scope: None,
+        role: None,
+    }
+}
+
+/// A locator's text is what a "no element for ..." failure shows, so each
+/// shape has to name what was looked for in the words the flow used.
+#[test]
+fn a_locator_names_what_it_looks_for() {
+    let css = super::WebLocator {
+        css: Some("#order".into()),
+        nth: Some(2),
+        ..bare_locator()
+    };
+    assert_eq!(css.to_string(), "css '#order' (match #2)");
+
+    let text = super::WebLocator {
+        text: Some("Greet".into()),
+        ..bare_locator()
+    };
+    assert_eq!(text.to_string(), "text 'Greet'");
+
+    assert_eq!(bare_locator().to_string(), "empty locator");
+}
+
+#[test]
+fn a_cell_locator_names_its_column_and_row() {
+    let cell = super::WebLocator {
+        cell: Some(flowproof_driver::CellQuery {
+            column: "Total".into(),
+            anchor: "Order 7".into(),
+            also: Vec::new(),
+            column_field: None,
+            row_id: None,
+        }),
+        ..bare_locator()
+    };
+    assert_eq!(
+        cell.to_string(),
+        "the \"Total\" column of the row containing \"Order 7\""
+    );
+}
+
+/// The inner target of a scoped locator is named by its css, then its id,
+/// then its text, the same order the driver resolves it in.
+#[test]
+fn a_scoped_locator_names_its_inner_target_and_container() {
+    let scope = |inner_id: Option<&str>, inner_text: Option<&str>| super::WebLocator {
+        scope: Some(flowproof_driver::ScopeQuery {
+            container: "card".into(),
+            anchor: "Order 7".into(),
+            also: Vec::new(),
+            inner_css: None,
+            inner_id: inner_id.map(str::to_string),
+            inner_text: inner_text.map(str::to_string),
+            container_id: None,
+        }),
+        ..bare_locator()
+    };
+    assert_eq!(
+        scope(Some("pay"), Some("Pay now")).to_string(),
+        "the \"#pay\" in the card containing \"Order 7\""
+    );
+    assert_eq!(
+        scope(None, Some("Pay now")).to_string(),
+        "the \"Pay now\" in the card containing \"Order 7\""
+    );
+}
+
+#[test]
+fn an_a11y_locator_names_its_role_name_and_ancestor() {
+    let role = |ancestor: Option<&str>| super::WebLocator {
+        role: Some(super::A11yLocator {
+            role: "button".into(),
+            name: "Save".into(),
+            ancestor_name: ancestor.map(str::to_string),
+            ancestor_role: None,
+        }),
+        ..bare_locator()
+    };
+    assert_eq!(role(None).to_string(), "a11y role 'button' name 'Save'");
+    assert_eq!(
+        role(Some("Billing")).to_string(),
+        "a11y role 'button' name 'Save' inside 'Billing'"
+    );
+}
+
+/// A selector with nothing a page can be searched by is refused with the
+/// reason, not treated as "not found".
+#[test]
+fn a_selector_with_nothing_to_search_by_is_refused() {
+    let selector = flowproof_driver::UiaSelector {
+        control_type: Some("Button".into()),
+        ..Default::default()
+    };
+    let Err(DriverError::Browser(message)) = super::WebAppDriver::locator(&selector) else {
+        panic!("a selector with only a control type has no web locator");
+    };
+    assert!(
+        message.contains("has no css, automation_id, or text"),
+        "{message}"
+    );
+    assert!(message.contains("control_type=Button"), "{message}");
+}
+
+/// XPath 1.0 has no escape for a quote inside a string literal: text with
+/// one kind of quote is wrapped in the other, and text with both is joined
+/// from pieces.
+#[test]
+fn xpath_literals_survive_both_kinds_of_quote() {
+    assert_eq!(super::xpath_literal("Save"), "'Save'");
+    assert_eq!(super::xpath_literal("Don't save"), "\"Don't save\"");
+    assert_eq!(
+        super::xpath_literal("Don't \"save\""),
+        "concat('Don', \"'\", 't \"save\"')"
+    );
+}
+
+#[test]
+fn a_scroll_failure_names_the_edge_it_was_heading_for() {
+    assert_eq!(super::edge_word(true), "bottom");
+    assert_eq!(super::edge_word(false), "top");
+}
+
+fn downloads_dir(name: &str) -> std::path::PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("flowproof-web-unit-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).expect("dir");
+    dir
+}
+
+/// Chrome names a download `<name>.crdownload` until it completes, so a
+/// file still carrying that suffix is not a finished download.
+#[test]
+fn a_file_still_downloading_is_not_listed_as_finished() {
+    let dir = downloads_dir("finished");
+    std::fs::write(dir.join("report.xlsx"), b"done").expect("finished file");
+    std::fs::write(dir.join("big.zip.crdownload"), b"part").expect("partial file");
+
+    let finished = super::list_finished_downloads(&dir).expect("the directory is readable");
+
+    assert_eq!(finished, vec![dir.join("report.xlsx")]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_missing_downloads_directory_is_an_error() {
+    let dir = downloads_dir("missing");
+    std::fs::remove_dir_all(&dir).expect("remove");
+
+    let Err(DriverError::Browser(message)) = super::list_finished_downloads(&dir) else {
+        panic!("a directory that is not there cannot be listed");
+    };
+    assert!(
+        message.contains("reading the downloads directory"),
+        "{message}"
+    );
+}
+
+/// A file nobody is writing to reads the same size twice; a file that is
+/// not there has no size to compare.
+#[test]
+fn a_file_that_is_not_being_written_has_a_stable_size() {
+    let dir = downloads_dir("stable");
+    let file = dir.join("report.xlsx");
+    std::fs::write(&file, b"done").expect("file");
+
+    assert!(super::is_size_stable(&file));
+    assert!(!super::is_size_stable(&dir.join("never-written.xlsx")));
+    std::fs::remove_dir_all(&dir).ok();
+}
