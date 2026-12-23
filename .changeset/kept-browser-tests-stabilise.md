@@ -1,0 +1,1 @@
+No user-visible change: the kept-browser tests wait for a closed browser to stop answering, and leave the pull request browser job until an intermittent failure in them is understood. Leave this line out of the changelog.
