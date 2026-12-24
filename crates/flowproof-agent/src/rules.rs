@@ -3476,3 +3476,9 @@ mod accepted_phrasing_tests;
 #[cfg(test)]
 #[path = "../tests/unit/rules/attribute_style_near_miss_tests.rs"]
 mod attribute_style_near_miss_tests;
+
+// These tests live in `tests/unit/rules/phrase_parser_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/rules/phrase_parser_tests.rs"]
+mod phrase_parser_tests;
