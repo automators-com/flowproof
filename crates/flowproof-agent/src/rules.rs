@@ -3452,3 +3452,9 @@ mod spreadsheet_assertion_tests;
 #[cfg(test)]
 #[path = "../tests/unit/rules/capture_download_tests.rs"]
 mod capture_download_tests;
+
+// These tests live in `tests/unit/rules/missing_piece_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/rules/missing_piece_tests.rs"]
+mod missing_piece_tests;
