@@ -71,7 +71,7 @@ flowchart TD
 | `flowproof-driver` | `AppDriver`, the one interface record and run drive an app through; the Windows UI Automation driver; screenshots and redaction; the mock driver tests use | `app.rs` (the trait), `mock.rs` |
 | `flowproof-agent` | Reading a spec, turning each step into actions, performing them and writing the trace; heal and repair; drafting a spec from a document, video or source code | `spec.rs`, `rules.rs`, `recorder.rs` |
 | `flowproof-replay` | Replaying a trace step by step and writing the run record | `lib.rs`, `report.rs` |
-| `flowproof-adapters` | A driver per kind of app, and everything for testing an AI agent: the model proxy, MCP stand-ins, network containment | `web.rs`, `agent_proxy.rs` |
+| `flowproof-adapters` | A driver per kind of app, and everything for testing an AI agent: the model proxy, MCP stand-ins, network containment | `web.rs` and `web/`, `agent_proxy.rs` |
 | `flowproof-cli` | The `flowproof` commands, picking the driver, suites, config, the MCP server | `lib.rs` (sends each command to its file), `args.rs` (`Command`), `drivers.rs` (`driver_for`), one file per command (`record.rs`, `run.rs`, `suite_run.rs`, `heal.rs`, `audit.rs`, `author.rs`, `export.rs`) |
 | `flowproof-python` | The `flowproof._native` module the Python SDK wraps | `lib.rs` |
 
@@ -116,7 +116,7 @@ got stuck on.
 
 | `app:` | Driver | File | Runs on |
 |---|---|---|---|
-| `web` | `WebAppDriver`: headless Chromium over the DevTools protocol | `flowproof-adapters/src/web.rs` | everywhere |
+| `web` | `WebAppDriver`: headless Chromium over the DevTools protocol | `flowproof-adapters/src/web.rs` and `web/` | everywhere |
 | `sap` | `SapAppDriver`: SAP GUI Scripting over COM | `flowproof-adapters/src/sap_com.rs` | Windows |
 | `vision` | `VisionAppDriver`: pixels and OCR, for Citrix and RDP | `flowproof-adapters/src/vision.rs` | Windows |
 | `windows`, or any other id | `UiaAppDriver`: UI Automation | `flowproof-driver/src/app.rs` | Windows |
