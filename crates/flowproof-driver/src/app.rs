@@ -2998,3 +2998,9 @@ mod no_ui_tests;
 #[cfg(test)]
 #[path = "../tests/unit/app/boxed_driver_tests.rs"]
 mod boxed_driver_tests;
+
+// These tests live in `tests/unit/app/failure_wording_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/app/failure_wording_tests.rs"]
+mod failure_wording_tests;
