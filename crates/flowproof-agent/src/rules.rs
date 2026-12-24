@@ -3464,3 +3464,9 @@ mod missing_piece_tests;
 #[cfg(test)]
 #[path = "../tests/unit/rules/near_miss_tests.rs"]
 mod near_miss_tests;
+
+// These tests live in `tests/unit/rules/accepted_phrasing_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/rules/accepted_phrasing_tests.rs"]
+mod accepted_phrasing_tests;
