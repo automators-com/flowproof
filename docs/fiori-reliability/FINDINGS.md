@@ -229,7 +229,7 @@ means running it against a fixture, which hasn't happened yet. Treat these as
 strong leads, not closed verdicts.
 
 - **H1 — native-id selector is harmful for UI5: CONFIRMED, AND FIXED.**
-  [`web.rs:3867`](../../crates/flowproof-adapters/src/web.rs) `semanticCss()`
+  [`web/scene.rs`](../../crates/flowproof-adapters/src/web/scene.rs) `semanticCss()`
   returns `'#' + CSS.escape(el.id)` unconditionally whenever `el.id` is
   non-empty — checked *before* `data-testid`/`aria-label`/`name`, and before
   any class-based fallback. For a UI5 control this is exactly the generated,
@@ -242,12 +242,12 @@ strong leads, not closed verdicts.
   native id changes (the exact failure this hypothesis describes) and replay
   still passes via `a11y`, never touching the dead `native_id` rung.
 - **H2 — no UI5-aware idle signal: CONFIRMED, same mechanism as H5, AND
-  FIXED.** [`web.rs:788`](../../crates/flowproof-adapters/src/web.rs)
+  FIXED.** [`web/scene.rs`](../../crates/flowproof-adapters/src/web/scene.rs)
   `settled_scene()`: waited for two DOM-shape reads 100ms apart to agree,
   capped at 20 rounds (~2s), then proceeded regardless. No concept of a
   busy indicator or an in-flight OData batch. **The same function backs
   authoring**: `driver.scene()` in
-  [`recorder.rs:2327`](../../crates/flowproof-agent/src/recorder.rs) is called
+  [`recorder.rs`](../../crates/flowproof-agent/src/recorder.rs) is called
   directly before handing the scene to the model for grounding, with no
   additional wait — so H5's "the model grounds against a half-rendered DOM"
   and H2's "replay acts on a control about to be destroyed" are one root
@@ -268,7 +268,7 @@ strong leads, not closed verdicts.
   treatment the brief calls for (new selector tier = trace-format-adjacent
   change) before implementation, not a quick patch.
 - **H4 — dialogs/popovers escape the search root: KILLED, verified live.**
-  The adapter's element search (`web.rs`, scene-building and `try_find`)
+  The adapter's element search (`web/scene.rs` and `try_find` in `web/resolve.rs`)
   operates against `document.querySelectorAll(...)` — the whole top-level
   document — with special-case handling only for iframes. `#sap-ui-static`
   is a sibling div in the *same* document, not a separate frame, so nothing
@@ -459,7 +459,7 @@ for `native_id`/`structural`/`text_anchor` today). Proposed shape:
 - `ancestor_role`/`ancestor_name`: the nearest named ancestor (a landmark,
   a list, a heading region), optional - included when `role`+`name` alone
   isn't unique on the page, same spirit as the existing CSS-selector
-  fallback-to-scoped-container logic already in `web.rs`'s `relativeCss`.
+  fallback-to-scoped-container logic already in `web/scene.rs`'s `relativeCss`.
 - **Capture** (record time): after a click/type resolves a target DOM node,
   fetch the accessibility node for that `backendNodeId` (CDP
   `Accessibility.getAXNodeAndAncestors` or an equivalent walk of
