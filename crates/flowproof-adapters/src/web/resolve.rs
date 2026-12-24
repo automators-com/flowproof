@@ -558,3 +558,9 @@ impl WebAppDriver {
         }
     }
 }
+
+// These tests live in `tests/unit/web/resolve.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/web/resolve.rs"]
+mod tests;

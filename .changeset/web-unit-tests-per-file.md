@@ -1,0 +1,1 @@
+No user-visible change: the web adapter's unit tests are split into one file per source file, `flowproof-adapters/tests/unit/web.rs` for `src/web.rs` and `flowproof-adapters/tests/unit/web/<file>.rs` for each file under `src/web/`. Leave this line out of the changelog.

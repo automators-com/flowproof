@@ -269,3 +269,9 @@ pub(super) fn xpath_literal(text: &str) -> String {
         format!("concat({})", parts.join(", \"'\", "))
     }
 }
+
+// These tests live in `tests/unit/web/locator.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/web/locator.rs"]
+mod tests;
