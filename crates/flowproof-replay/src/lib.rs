@@ -138,9 +138,3 @@ pub fn load_trace(path: &Path) -> Result<(Header, Vec<Step>), ReplayError> {
     }
     Ok((header, steps))
 }
-
-// These tests live in `tests/unit/lib.rs`. They are still this module's child,
-// so they reach its private items through `super`.
-#[cfg(test)]
-#[path = "../tests/unit/lib.rs"]
-mod failure_hint_tests;

@@ -182,3 +182,9 @@ pub(super) fn edit_distance(a: &str, b: &str) -> usize {
     }
     prev[b.len()]
 }
+
+// These tests live in `tests/unit/failure.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/failure.rs"]
+mod tests;

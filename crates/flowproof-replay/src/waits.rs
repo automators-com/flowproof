@@ -170,3 +170,9 @@ pub(super) fn actionable_timeout(step: &Step) -> u64 {
         })
         .unwrap_or(DEFAULT_ASSERT_TIMEOUT_MS)
 }
+
+// These tests live in `tests/unit/waits.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/waits.rs"]
+mod tests;

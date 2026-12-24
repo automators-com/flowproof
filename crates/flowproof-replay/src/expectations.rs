@@ -415,3 +415,9 @@ pub(super) fn exhausted(fault: Option<flowproof_driver::DriverError>) -> ReplayE
         )),
     }
 }
+
+// These tests live in `tests/unit/expectations.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/expectations.rs"]
+mod tests;
