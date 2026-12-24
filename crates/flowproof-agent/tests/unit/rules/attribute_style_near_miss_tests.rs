@@ -60,6 +60,8 @@ fn an_element_check_with_no_known_ending_lists_the_element_forms() {
         r#"the "Save" wobbles"#,
         r#"the "Save"#,
         "the save button wobbles",
+        // An ordinal on a bare id is not a form.
+        "the 2nd save button wobbles",
     ] {
         let why = reason(assert_step(text));
         assert!(

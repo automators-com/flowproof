@@ -199,3 +199,40 @@ fn a_malformed_check_gets_the_general_hint() {
         "expected 'Type <text> into the <id>|\"<label>\" field'",
     );
 }
+
+/// A target whose quote is never closed is not a target, and an ordinal on
+/// a bare id is not a form: each verb answers with its own hint.
+#[test]
+fn an_unclosed_quote_or_a_numbered_id_gets_the_hint_of_its_verb() {
+    let general = "expected 'Type <text> into the <id>|\"<label>\" field'";
+    for (step, hint) in [
+        (r#"Scroll the "List"#, "expected 'Scroll the"),
+        (
+            r#"Type abc into the "Name"#,
+            "expected 'Type <text> into the [2nd ]",
+        ),
+        (
+            r#"Upload a.txt into the "Avatar"#,
+            "expected 'Upload <path>",
+        ),
+        (
+            r#"Select Admin from the "Role"#,
+            "expected 'Select <option>",
+        ),
+        (r#"Remember how many "Row"#, "expected 'Remember how many"),
+        (r#"Remember the "Total"#, "expected 'Remember the [2nd ]"),
+        (r#"Check the "Remember me"#, general),
+        (r#"Clear the "Name"#, "expected 'Clear the"),
+        ("Clear the 2nd name field", "expected 'Clear the"),
+        (r#"Press the "Save"#, "expected 'Press the [2nd ]"),
+        ("Press the 2nd save button", "expected 'Press the [2nd ]"),
+        (r#"Right-click "Row"#, "expected 'Right-click"),
+        (r#"Double-click "Row"#, "expected 'Double-click"),
+        (r#"Hover over "Menu"#, "expected 'Hover over"),
+        (r#"Click "Save"#, "expected 'Click"),
+        (r#"Click "Save at 10%,20%"#, "expected 'Click"),
+    ] {
+        let why = reason(plain(step));
+        assert!(why.starts_with(hint), "'{step}' -> {why}");
+    }
+}
