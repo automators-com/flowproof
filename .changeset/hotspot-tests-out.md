@@ -1,0 +1,1 @@
+No user-visible change: the unit tests inside `flowproof-agent/src/rules.rs`, `flowproof-agent/src/spec.rs`, `flowproof-cli/src/agent_flow.rs`, `flowproof-adapters/src/vision.rs` and `flowproof-driver/src/app.rs` moved to each crate's `tests/unit/` folder. Leave this line out of the changelog.
