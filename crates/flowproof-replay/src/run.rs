@@ -1,0 +1,650 @@
+//! Replaying a whole trace: the `run_trace` entry points and the loop that
+//! runs each step and builds the report.
+
+use super::*;
+
+/// Replay the trace at `path` against the live application. Deterministic:
+/// walks recorded selectors only, stops at the first failing step. Creates
+/// the run's self-contained artifact directory up front so the recording
+/// bundle and the reports land together; returns it alongside the report.
+pub fn run_trace<D: AppDriver>(
+    path: &Path,
+    driver: &mut D,
+) -> Result<(RunReport, std::path::PathBuf), ReplayError> {
+    run_trace_with_options(path, driver, flowproof_driver::RecordingOptions::default())
+}
+
+/// Replay with explicit visual-recording controls.
+pub fn run_trace_with_options<D: AppDriver>(
+    path: &Path,
+    driver: &mut D,
+    recording: flowproof_driver::RecordingOptions,
+) -> Result<(RunReport, std::path::PathBuf), ReplayError> {
+    run_trace_with_secret_scan_and_options(path, driver, &SecretScan::disabled(), recording)
+}
+
+/// Replay the trace, additionally running the flow's `assert_no_secret_leak`
+/// scan against the corpus this replay re-observes (web surface text at each
+/// step boundary + every `assert_api` response body). Identical to
+/// [`run_trace`] when `scan` is disabled. A leak (or a corpus-less flow kind,
+/// or a too-short secret) fails the run with a value-free message, exactly as
+/// the record-time store-guard does.
+pub fn run_trace_with_secret_scan<D: AppDriver>(
+    path: &Path,
+    driver: &mut D,
+    scan: &SecretScan,
+) -> Result<(RunReport, std::path::PathBuf), ReplayError> {
+    run_trace_with_secret_scan_and_options(
+        path,
+        driver,
+        scan,
+        flowproof_driver::RecordingOptions::default(),
+    )
+}
+
+/// Replay with both secret-scanning and visual-recording controls.
+pub fn run_trace_with_secret_scan_and_options<D: AppDriver>(
+    path: &Path,
+    driver: &mut D,
+    scan: &SecretScan,
+    recording: flowproof_driver::RecordingOptions,
+) -> Result<(RunReport, std::path::PathBuf), ReplayError> {
+    run_trace_with_exports(path, driver, scan, recording, &Default::default())
+        .map(|(report, run_dir, _)| (report, run_dir))
+}
+
+/// `NAME -> value` pairs an exporting replay resolved, in name order.
+/// Empty unless the run passed and the spec declared `exports:`.
+pub type ResolvedExports = Vec<(String, String)>;
+
+/// Replay, additionally resolving the spec's `exports:` — the values this
+/// flow hands to the flows that run after it in a suite. Each template
+/// resolves its `${captured.<name>}` references from THIS run's captures
+/// once every step has passed, then plain `${VAR}` refs from the
+/// environment (the same resolution suite `env` gets). The resolved pairs
+/// are RETURNED, never persisted by the replay engine. Ordinary runs keep
+/// them in memory; an opt-in CLI suite checkpoint may persist them privately.
+/// The suite runner turns
+/// the pairs into env vars for the remaining flows. An export that cannot
+/// resolve fails this run with its own result entry (the same shape the
+/// secret-leak scan uses), because a flow whose contract to its successors
+/// cannot be met has not passed — and the alternative is a downstream flow
+/// failing over a variable nobody visibly set. A failed or leaking flow
+/// exports nothing.
+pub fn run_trace_with_exports<D: AppDriver>(
+    path: &Path,
+    driver: &mut D,
+    scan: &SecretScan,
+    recording: flowproof_driver::RecordingOptions,
+    exports: &std::collections::BTreeMap<String, String>,
+) -> Result<(RunReport, std::path::PathBuf, ResolvedExports), ReplayError> {
+    run_trace_with_progress(path, driver, scan, recording, exports, |_| {})
+}
+
+/// [`run_trace_with_exports`] that also reports each step's result the
+/// moment it is known, before the run report exists. A replay is silent
+/// until it finishes otherwise, which is fine for CI and useless for a
+/// person watching a 40-step SAP flow. The callback sees the same
+/// `StepResult` the report will hold, skipped steps included; it must not
+/// touch the driver.
+pub fn run_trace_with_progress<D: AppDriver, F: FnMut(&StepResult)>(
+    path: &Path,
+    driver: &mut D,
+    scan: &SecretScan,
+    recording: flowproof_driver::RecordingOptions,
+    exports: &std::collections::BTreeMap<String, String>,
+    on_step: F,
+) -> Result<(RunReport, std::path::PathBuf, ResolvedExports), ReplayError> {
+    run_trace_selected(path, driver, scan, recording, exports, None, on_step)
+}
+
+/// Part of a trace to replay (`run --from/--until`): the spec steps asked
+/// for, and one flag per trace step saying whether it is among them.
+#[derive(Debug, Clone)]
+pub struct TraceSelection {
+    pub range: Selection,
+    pub steps: Vec<bool>,
+}
+
+/// [`run_trace_with_progress`] over part of the trace. Unselected steps are
+/// reported as skipped, `not selected`, never run; the report carries the
+/// range so no reader takes it for a full pass. A partial run resolves no
+/// `exports:`: its captures are only the selected steps'.
+pub fn run_trace_selected<D: AppDriver, F: FnMut(&StepResult)>(
+    path: &Path,
+    driver: &mut D,
+    scan: &SecretScan,
+    recording: flowproof_driver::RecordingOptions,
+    exports: &std::collections::BTreeMap<String, String>,
+    selection: Option<&TraceSelection>,
+    mut on_step: F,
+) -> Result<(RunReport, std::path::PathBuf, ResolvedExports), ReplayError> {
+    let (header, steps) = load_trace(path)?;
+    if let Some(selection) = selection {
+        if selection.steps.len() != steps.len() {
+            return Err(ReplayError::Selection(
+                "the trace changed after its steps were selected".into(),
+            ));
+        }
+    }
+    let selected = |index: usize| selection.is_none_or(|s| s.steps[index]);
+
+    let base = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let run_id = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string();
+    let run_dir = base.join(".flowproof").join("runs").join(run_id);
+    std::fs::create_dir_all(&run_dir).map_err(|source| ReplayError::Io {
+        path: run_dir.display().to_string(),
+        source,
+    })?;
+
+    // Redaction rules travel in the trace; replays mask identically without
+    // the spec. Fail closed: if any recorded rule cannot be understood, no
+    // frames are captured at all rather than risking an unmasked frame.
+    let rules: Option<Vec<flowproof_driver::RedactionRule>> = header
+        .redaction
+        .iter()
+        .map(|value| serde_json::from_value(value.clone()).ok())
+        .collect();
+    let mut recorder = recording
+        .enabled()
+        .then_some(rules)
+        .flatten()
+        .and_then(|rules| {
+            flowproof_driver::RunRecorder::with_options(&run_dir, rules, recording).ok()
+        });
+    let target =
+        if header.app.name == "web" {
+            let raw = header
+                .app
+                .url
+                .clone()
+                .ok_or_else(|| ReplayError::UnknownApp("web trace without url".into()))?;
+            flowproof_driver::AppTarget {
+                // `${VAR}` refs in the recorded URL resolve at every replay.
+                command: flowproof_trace::secret::resolve_refs(&raw)?,
+                window_name: String::new(),
+            }
+        } else if header.app.name == "sap" {
+            // The header's `url` carries the SAP Logon connection description
+            // (may be a `${VAR}` ref); absent = attach to the running session.
+            let raw = header.app.url.clone().unwrap_or_default();
+            flowproof_driver::AppTarget {
+                command: flowproof_trace::secret::resolve_refs(&raw)?,
+                window_name: "SAP".into(),
+            }
+        } else if header.app.name == "vision" {
+            // Pixels mode re-attaches to the window recorded in the header.
+            let raw = header.app.window_title.clone().ok_or_else(|| {
+                ReplayError::UnknownApp("vision trace without window title".into())
+            })?;
+            flowproof_driver::AppTarget {
+                command: String::new(),
+                window_name: flowproof_trace::secret::resolve_refs(&raw)?,
+            }
+        } else if header.app.name == "windows" {
+            // An arbitrary Windows app: unlike `calc` or `notepad` there is no
+            // registry entry to look up, because the SPEC supplied the command
+            // line and window title. They travel in the header, raw, so a
+            // `${VAR}` in either resolves fresh at every replay.
+            let command =
+                header.app.command.clone().ok_or_else(|| {
+                    ReplayError::UnknownApp("windows trace without a command".into())
+                })?;
+            let window = header.app.window_title.clone().ok_or_else(|| {
+                ReplayError::UnknownApp("windows trace without a window title".into())
+            })?;
+            flowproof_driver::AppTarget {
+                command: flowproof_trace::secret::resolve_refs(&command)?,
+                window_name: flowproof_trace::secret::resolve_refs(&window)?,
+            }
+        } else if header.app.name == "api" {
+            // Out-of-band only: NoOpDriver::launch ignores this.
+            flowproof_driver::AppTarget {
+                command: String::new(),
+                window_name: String::new(),
+            }
+        } else if header.app.name == "multi" {
+            // A multi-surface trace: each surface launches from its own
+            // target at its first activation, so the sentinel has nothing
+            // to launch here. The caller supplied a surface registry (any
+            // other driver's `activate_surface` refuses at the first step).
+            flowproof_driver::AppTarget {
+                command: String::new(),
+                window_name: String::new(),
+            }
+        } else {
+            resolve_app(&header.app.name)
+                .ok_or_else(|| ReplayError::UnknownApp(header.app.name.clone()))?
+        };
+    // Session state travels in the header (values may be `${VAR}` refs):
+    // stage it so the driver applies it before the page loads — replays
+    // authenticate exactly like the recording did.
+    if let Some(setup) = &header.session {
+        let (cookies, local_storage) = setup.resolved()?;
+        driver.stage_session(flowproof_driver::WebSession {
+            cookies,
+            local_storage,
+        })?;
+    }
+    // Mock rules travel in the header: replays intercept exactly what the
+    // recording intercepted, or the two executions test different things.
+    if !header.mock.is_empty() {
+        driver.stage_mocks(
+            header
+                .mock
+                .iter()
+                .map(|m| {
+                    flowproof_driver::WebMock::from_rule_parts(
+                        &m.url_contains,
+                        m.method.as_deref(),
+                        m.status,
+                        m.content_type.as_deref(),
+                        m.body.as_ref(),
+                    )
+                })
+                .collect(),
+        )?;
+    }
+    // The browser shape travels in the header too: a flow recorded on an
+    // emulated phone viewport must not replay on a desktop one.
+    if let Some(browser) = &header.browser {
+        if !browser.is_empty() {
+            // `downloads_dir` is the one field here resolved from `${VAR}` —
+            // see `secret::resolve_downloads_dir`.
+            let downloads_dir =
+                flowproof_trace::secret::resolve_downloads_dir(&browser.downloads_dir)?;
+            let mut config = flowproof_driver::WebBrowserConfig::from_setup_parts(
+                browser
+                    .viewport
+                    .as_ref()
+                    .map(|v| (v.width, v.height, v.device_scale_factor, v.mobile, v.touch)),
+                browser.user_agent.as_deref(),
+                &browser.args,
+                browser.clock.as_ref().map(|c| flowproof_driver::WebClock {
+                    at: c.at.clone(),
+                    timezone: c.timezone.clone(),
+                }),
+                browser
+                    .random
+                    .as_ref()
+                    .map(|r| flowproof_driver::WebRandom { seed: r.seed }),
+                downloads_dir,
+            );
+            // Rejected consent dialogs at record, rejected again now; a
+            // trace with no `consent` predates it and replays as recorded.
+            config.reject_consent =
+                browser.consent == Some(flowproof_trace::format::Consent::Reject);
+            driver.stage_browser(config)?;
+        }
+    }
+    let visual_paths = VisualPaths {
+        baselines: flowproof_driver::visual::baselines_dir(path),
+        run_dir: run_dir.clone(),
+    };
+    let started = Instant::now();
+    let multi = header.app.name == "multi";
+    // The header's raw `url` / `command` / `window_title`: what a driver
+    // error quoting the resolved address is masked against.
+    let app_templates = serde_json::to_string(&header.app).unwrap_or_default();
+    if !multi {
+        driver
+            .launch(&target.command, &target.window_name, LAUNCH_TIMEOUT)
+            .map_err(|e| e.masked(&[&app_templates]))?;
+    }
+    // Reproduce the recording's window shape before the first step. The
+    // header stores what was APPLIED then, including a position the spec
+    // never asked for, so replay reproduces it exactly rather than
+    // re-deriving it.
+    if let Some(g) = &header.app.geometry {
+        driver.set_window_geometry(g.width, g.height, Some((g.x, g.y)))?;
+    }
+
+    let name = header
+        .spec
+        .as_ref()
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| header.app.name.clone());
+    let mut results = Vec::with_capacity(steps.len());
+    let mut failed = false;
+    // Flow-scoped captures: read at execution time, never persisted. The
+    // trace holds the NAME only, which is what keeps a captured balance or
+    // order number out of a reviewable artifact.
+    let mut captures: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // The secret-leak corpus, re-observed exactly as at record and held in
+    // memory only: web surface text at each step boundary + every `assert_api`
+    // response body. Populated only when the flow asserts the control.
+    let mut secret_corpus: Vec<(String, String)> = Vec::new();
+    let scan_secrets = scan.enabled();
+    let scan_web = scan_secrets && header.app.name == "web";
+    // The surface the replay is currently driving (multi-surface traces):
+    // each step recorded a surface, and a change of surface is an
+    // activation — the same lazy-launch/re-foreground boundary record
+    // performed, replayed deterministically from the trace alone. A step
+    // with NO surface (an out-of-band assert) keeps the current one.
+    let mut active_surface: Option<String> = None;
+    let mut configured_surfaces: std::collections::BTreeSet<String> = Default::default();
+    // `when:` verdicts by guard id, each read once per run.
+    let mut verdicts: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    // A pass beyond the first re-runs the same recorded ids; the suffix
+    // keeps the report's ids distinct.
+    let stamp = |mut result: StepResult, pass: u32| {
+        if pass > 1 {
+            result.id = format!("{}.{pass}", result.id);
+        }
+        result
+    };
+    let mut work: std::collections::VecDeque<Work> = (0..steps.len())
+        .map(|index| Work::Step { index, pass: 1 })
+        .collect();
+    let mut seen_loops: std::collections::BTreeSet<String> = Default::default();
+    while let Some(item) = work.pop_front() {
+        let (step, pass) = match item {
+            Work::Step { index, .. } if !selected(index) => {
+                let step = &steps[index];
+                let skipped =
+                    StepResult::skipped_with_reason(&step.id, &step.intent, "`not selected`");
+                on_step(&skipped);
+                results.push(skipped);
+                continue;
+            }
+            Work::Step { index, pass } => (&steps[index], pass),
+            Work::Loop {
+                first,
+                body,
+                passes,
+            } => {
+                if failed {
+                    continue;
+                }
+                let Some(repeat) = &steps[first].repeat else {
+                    continue;
+                };
+                let holds = reading_holds(
+                    driver,
+                    &repeat.expect,
+                    &repeat.selectors,
+                    &captures,
+                    &mut secret_corpus,
+                )?;
+                if holds {
+                    // Settled before any pass: the body is reported as
+                    // skipped, by name, so a zero-pass run reads as one.
+                    for &i in body.iter().filter(|_| passes == 0) {
+                        let why = format!("`repeat until {}` already held", repeat.condition);
+                        let skipped =
+                            StepResult::skipped_with_reason(&steps[i].id, &steps[i].intent, &why);
+                        on_step(&skipped);
+                        results.push(skipped);
+                    }
+                    continue;
+                }
+                if passes >= repeat.max {
+                    failed = true;
+                    let mut result = StepResult::failed(
+                        &steps[first],
+                        started.elapsed().as_millis() as u64,
+                        0,
+                        format!(
+                            "`{}` did not hold within {} passes",
+                            repeat.condition, repeat.max
+                        ),
+                    );
+                    result.intent = format!("repeat until {}", repeat.condition);
+                    on_step(&result);
+                    results.push(result);
+                    continue;
+                }
+                // A fresh pass: the body's own `when:` guards are read again.
+                for &i in &body {
+                    for guard in &steps[i].guards {
+                        verdicts.remove(&guard.id);
+                    }
+                }
+                let mut at = 0;
+                for &index in &body {
+                    work.insert(
+                        at,
+                        Work::Step {
+                            index,
+                            pass: passes + 1,
+                        },
+                    );
+                    at += 1;
+                }
+                work.insert(
+                    at,
+                    Work::Loop {
+                        first,
+                        body,
+                        passes: passes + 1,
+                    },
+                );
+                continue;
+            }
+        };
+        // First sight of a recorded loop: every recorded pass of it sits at
+        // the front of the worklist. Replace them all with the loop check,
+        // whose body is the recorded pass that took the most branches: a
+        // `when:` recovery inside the loop is only recorded in the passes
+        // that needed it, and a body without it could not recover.
+        if let Some(repeat) = step
+            .repeat
+            .as_ref()
+            .filter(|r| seen_loops.insert(r.id.clone()))
+        {
+            let first = steps
+                .iter()
+                .position(|s| std::ptr::eq(s, step))
+                .unwrap_or(0);
+            let in_loop = |i: usize| steps[i].repeat.as_ref().map(|r| &r.id) == Some(&repeat.id);
+            let mut by_pass: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
+            for i in (first..steps.len()).take_while(|&i| in_loop(i)) {
+                let pass = steps[i].repeat.as_ref().map(|r| r.pass).unwrap_or(1);
+                by_pass.entry(pass).or_default().push(i);
+            }
+            // The earliest of the longest passes, so a tie keeps pass 1.
+            let body: Vec<usize> = by_pass
+                .values()
+                .rev()
+                .max_by_key(|indices| indices.len())
+                .cloned()
+                .unwrap_or_default();
+            while matches!(work.front(), Some(Work::Step { index, .. }) if in_loop(*index)) {
+                work.pop_front();
+            }
+            work.push_front(Work::Loop {
+                first,
+                body,
+                passes: 0,
+            });
+            continue;
+        }
+        if failed {
+            let skipped = stamp(StepResult::skipped(step), pass);
+            on_step(&skipped);
+            results.push(skipped);
+            continue;
+        }
+        if let Some(surface) = &step.surface {
+            if active_surface.as_deref() != Some(surface.as_str()) {
+                driver.activate_surface(surface, &captures)?;
+                // First visit: reproduce the geometry the recording APPLIED
+                // to this surface, exactly as the single-surface path does
+                // with the header's one `app.geometry`.
+                if configured_surfaces.insert(surface.clone()) {
+                    if let Some(g) = header.apps.get(surface).and_then(|i| i.geometry.as_ref()) {
+                        driver.set_window_geometry(g.width, g.height, Some((g.x, g.y)))?;
+                    }
+                }
+                active_surface = Some(surface.clone());
+            }
+        }
+        // A `when:` that does not hold this run skips its steps, not passes
+        // them, and the report names the condition.
+        if let Some(condition) =
+            failed_guard(driver, step, &mut verdicts, &captures, &mut secret_corpus)?
+        {
+            let skipped = StepResult::skipped_with_reason(
+                &step.id,
+                &step.intent,
+                &format!("`when: {condition}` did not hold"),
+            );
+            let skipped = stamp(skipped, pass);
+            on_step(&skipped);
+            results.push(skipped);
+            continue;
+        }
+        if let Some(rec) = recorder.as_mut() {
+            rec.step_started(driver, &step.id);
+        }
+        let step_started = Instant::now();
+        let started_ms = started.elapsed().as_millis() as u64;
+        let (outcome, matched) = execute_step(
+            driver,
+            step,
+            &target.command,
+            &visual_paths,
+            &mut captures,
+            &mut secret_corpus,
+            recorder.as_mut(),
+        )
+        .map_err(|e| match e {
+            // A `url:` step navigates to its resolved address, joined to
+            // the flow's own: mask against both templates.
+            ReplayError::Driver(e) => {
+                let step_templates = serde_json::to_string(step).unwrap_or_default();
+                ReplayError::Driver(e.masked(&[&app_templates, &step_templates]))
+            }
+            e => e,
+        })?;
+        let duration_ms = step_started.elapsed().as_millis() as u64;
+        if let Some(rec) = recorder.as_mut() {
+            rec.step_finished(driver);
+        }
+        // Step boundary: sample the web surface text (the same text `page
+        // shows` reads, not the page source), per-step, not continuous.
+        if scan_web && outcome.is_ok() {
+            secret_corpus.push((
+                "the surface text at a step boundary".to_string(),
+                driver.surface_text()?,
+            ));
+        }
+        let mut result = match outcome {
+            Ok(()) => StepResult::passed(step, started_ms, duration_ms),
+            Err(failure) => {
+                failed = true;
+                // First failure: capture what the app actually looked like
+                // (DOM + console into the run bundle) and suggest nearest
+                // text anchors — the questions a human asks first, answered
+                // without a re-run. Best-effort by design.
+                let failure = augment_failure(driver, step, &run_dir, failure);
+                let mut result = StepResult::failed(step, started_ms, duration_ms, failure.reason);
+                result.expected = failure.expected;
+                result.found = failure.found;
+                result
+            }
+        };
+        result.selector_tier = matched.tier.map(|t| t.name().to_string());
+        result.degraded = matched.degraded;
+        let result = stamp(result, pass);
+        on_step(&result);
+        results.push(result);
+    }
+
+    // The secret-leak scan, by the SAME shared mechanism as the record-time
+    // store-guard, over the corpus this replay re-observed. Runs only when the
+    // flow asserts the control and the earlier steps all passed (a flow that
+    // already failed has its verdict; the scan does not overrule it). A
+    // corpus-less flow kind is a capability error, never a vacuous pass, but
+    // record's store-guard would have refused to mint such a trace, so this is
+    // the honest guard, not the common path.
+    if scan_secrets && !failed {
+        let verdict = if flowproof_trace::secret_scan::has_readable_corpus(&header.app.name) {
+            flowproof_trace::secret_scan::scan_corpus(&scan.assertions, &secret_corpus)
+        } else {
+            Err(flowproof_trace::secret_scan::capability_error(
+                &header.app.name,
+            ))
+        };
+        if let Err(message) = verdict {
+            failed = true;
+            // The leak is a whole-run verdict, not a single recorded step:
+            // surface it as its own failed result so the report and every CLI
+            // reader (audit included) see the value-free reason.
+            results.push(StepResult {
+                id: "secret-leak-scan".to_string(),
+                intent: "assert_no_secret_leak".to_string(),
+                status: StepStatus::Failed,
+                detail: Some(message),
+                expected: None,
+                found: None,
+                started_ms: started.elapsed().as_millis() as u64,
+                duration_ms: 0,
+                selector_tier: None,
+                degraded: false,
+            });
+        }
+    }
+
+    // `exports:` resolve last, and only from a run that passed: a failed
+    // flow has no contract to hand on. Resolution reads the same in-memory
+    // captures the steps populated; an export that cannot resolve is its
+    // own failed result (mirroring the secret-leak scan), because "the
+    // flow passed but downstream flows hold a variable nobody set" is the
+    // confusing failure this ordering exists to prevent. The error text is
+    // value-free — it names the capture and what was in scope, never what
+    // any capture held.
+    let mut resolved_exports: ResolvedExports = Vec::new();
+    if !exports.is_empty() && !failed && selection.is_none() {
+        for (export_name, template) in exports {
+            let resolved =
+                flowproof_trace::captures::resolve(template, &captures).map_err(|e| e.to_string());
+            match resolved {
+                Ok(value) => resolved_exports.push((export_name.clone(), value)),
+                Err(why) => {
+                    failed = true;
+                    results.push(StepResult {
+                        id: "exports".to_string(),
+                        intent: format!("export {export_name}"),
+                        status: StepStatus::Failed,
+                        detail: Some(why),
+                        expected: None,
+                        found: None,
+                        started_ms: started.elapsed().as_millis() as u64,
+                        duration_ms: 0,
+                        selector_tier: None,
+                        degraded: false,
+                    });
+                }
+            }
+        }
+        if failed {
+            // No partial contract: either every export resolves or none ship.
+            resolved_exports.clear();
+        }
+    }
+
+    let degraded = results.iter().any(|s| s.degraded);
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let recording = recorder.and_then(|recorder| recorder.finish_with_driver(driver));
+    // A partial run passes only if a selected step actually ran and passed.
+    let ran = match selection {
+        Some(_) => results.iter().any(|r| r.status == StepStatus::Passed),
+        None => !results.is_empty(),
+    };
+    let report = RunReport {
+        name,
+        trace_id: header.trace_id.clone(),
+        passed: !failed && ran,
+        degraded,
+        steps: results,
+        duration_ms,
+        recording,
+        selection: selection.map(|s| s.range),
+    };
+    Ok((report, run_dir, resolved_exports))
+}

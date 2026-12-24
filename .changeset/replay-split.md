@@ -1,0 +1,1 @@
+No user-visible change: the replayer's one large file, `flowproof-replay/src/lib.rs`, is split into smaller files beside it (failure, target, waits, expectations, frame_check, assertion, visual, action, step, run), and its unit tests move to one file per source file. Code moved as it was. Leave this line out of the changelog.
