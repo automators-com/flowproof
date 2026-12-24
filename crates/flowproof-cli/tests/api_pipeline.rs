@@ -388,31 +388,64 @@ steps:
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A test server that answers until the test says it is done.
+///
+/// It used to stop by itself after 500 ms without a request. A passing flow
+/// asks twice, once to record and once to replay, and on a slow runner the
+/// gap between the two could be longer than that: the server was gone and
+/// the replay failed with "Connection refused".
+struct Served {
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Served {
+    /// Serve `respond`'s answers on a thread until [`Served::join`].
+    fn start(
+        server: tiny_http::Server,
+        respond: impl Fn(tiny_http::Request) + Send + 'static,
+    ) -> Self {
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = done.clone();
+        let thread = std::thread::spawn(move || loop {
+            match server.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(Some(request)) => respond(request),
+                Ok(None) if stop.load(std::sync::atomic::Ordering::SeqCst) => break,
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        });
+        Self { done, thread }
+    }
+
+    /// Stop the server and wait for its thread.
+    fn join(self) -> std::thread::Result<()> {
+        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.thread.join()
+    }
+}
+
 /// The RWA-shaped case: a `GET /testData/users` returns a users array whose
 /// first element carries a numeric `balance`. `body_json: results.0.balance`
 /// with `equals:` the REAL value records and replays; a WRONG `equals` fails
 /// the record (the two-tier compare catches the mismatch). The extracted
 /// value lives only inside the probe: the trace keeps the request and the
 /// raw expectation, never the plucked response value.
-fn serve_users(server: tiny_http::Server, balance: i64) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let body = format!(
-            "{{\"results\":[{{\"id\":\"uBmeaz5pX\",\"balance\":{balance}}},\
-             {{\"id\":\"GjWovtg2hr\",\"balance\":42}}]}}"
-        );
-        // Serve until idle: the passing flow makes 2 requests (record + replay),
-        // the failing flow polls a handful of times before the record errors.
-        // Serve until idle: `recv_timeout` yields `Ok(None)` after the poll
-        // stops requesting, so the `while let` exits on its own.
-        while let Ok(Some(request)) = server.recv_timeout(std::time::Duration::from_millis(500)) {
-            let (code, text): (u16, &str) = if request.url() == "/testData/users" {
-                (200, body.as_str())
-            } else {
-                (404, "{\"error\":\"not found\"}")
-            };
-            let response = tiny_http::Response::from_string(text).with_status_code(code);
-            request.respond(response).ok();
-        }
+fn serve_users(server: tiny_http::Server, balance: i64) -> Served {
+    let body = format!(
+        "{{\"results\":[{{\"id\":\"uBmeaz5pX\",\"balance\":{balance}}},\
+         {{\"id\":\"GjWovtg2hr\",\"balance\":42}}]}}"
+    );
+    // The passing flow makes 2 requests (record + replay), the failing flow
+    // polls a handful of times before the record errors.
+    Served::start(server, move |request| {
+        let (code, text): (u16, &str) = if request.url() == "/testData/users" {
+            (200, body.as_str())
+        } else {
+            (404, "{\"error\":\"not found\"}")
+        };
+        let response = tiny_http::Response::from_string(text).with_status_code(code);
+        request.respond(response).ok();
     })
 }
 
@@ -470,23 +503,22 @@ steps:
 }
 
 /// The RWA-shaped header case: `GET /testData/users` answers with an explicit
-/// `Content-Type: application/json`. Serves until idle so both the passing
-/// (record + replay) and failing (a few polls) flows can share one helper.
-fn serve_users_json(server: tiny_http::Server) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let body = r#"{"results":[{"id":"uBmeaz5pX","balance":150953}]}"#;
-        let ctype = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
-            .expect("valid header");
-        while let Ok(Some(request)) = server.recv_timeout(std::time::Duration::from_millis(500)) {
-            let response = if request.url() == "/testData/users" {
-                tiny_http::Response::from_string(body)
-                    .with_status_code(200)
-                    .with_header(ctype.clone())
-            } else {
-                tiny_http::Response::from_string(r#"{"error":"not found"}"#).with_status_code(404)
-            };
-            request.respond(response).ok();
-        }
+/// `Content-Type: application/json`. Serves until the test joins it, so both
+/// the passing (record + replay) and failing (a few polls) flows can share
+/// one helper.
+fn serve_users_json(server: tiny_http::Server) -> Served {
+    let body = r#"{"results":[{"id":"uBmeaz5pX","balance":150953}]}"#;
+    let ctype = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
+        .expect("valid header");
+    Served::start(server, move |request| {
+        let response = if request.url() == "/testData/users" {
+            tiny_http::Response::from_string(body)
+                .with_status_code(200)
+                .with_header(ctype.clone())
+        } else {
+            tiny_http::Response::from_string(r#"{"error":"not found"}"#).with_status_code(404)
+        };
+        request.respond(response).ok();
     })
 }
 

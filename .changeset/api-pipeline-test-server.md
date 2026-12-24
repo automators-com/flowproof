@@ -1,0 +1,1 @@
+No user-visible change: two test servers in `flowproof-cli/tests/api_pipeline.rs` now stay up until the test stops them, so a slow runner cannot lose one between record and replay. Leave this line out of the changelog.
