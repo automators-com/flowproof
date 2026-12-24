@@ -1,0 +1,1 @@
+No user-visible change: `flowproof-driver/src/app.rs` and `flowproof-agent/src/rules.rs` are split into smaller files under `app/` and `rules/`, with every item moved as it was. Leave this line out of the changelog.
