@@ -52,3 +52,9 @@ impl AppDriver for UiaAppDriver {
         Err(DriverError::UnsupportedPlatform)
     }
 }
+
+// These tests live in `tests/unit/app/stub_impl.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/app/stub_impl.rs"]
+mod tests;

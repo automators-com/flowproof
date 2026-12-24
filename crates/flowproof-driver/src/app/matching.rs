@@ -252,3 +252,9 @@ pub fn text_occurrences(expected: &str, text: &str) -> usize {
             .count()
     }
 }
+
+// These tests live in `tests/unit/app/matching.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/app/matching.rs"]
+mod tests;

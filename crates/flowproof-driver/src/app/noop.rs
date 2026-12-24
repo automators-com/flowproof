@@ -49,3 +49,9 @@ impl AppDriver for NoOpDriver {
         Ok((1, 1))
     }
 }
+
+// These tests live in `tests/unit/app/noop.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/app/noop.rs"]
+mod tests;

@@ -67,3 +67,9 @@ pub fn secure_over_http_warning(fact: &str, url: &str) -> Option<String> {
         url.split('/').take(3).collect::<Vec<_>>().join("/")
     ))
 }
+
+// These tests live in `tests/unit/app/cookie.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/app/cookie.rs"]
+mod tests;
