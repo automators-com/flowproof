@@ -2986,3 +2986,9 @@ mod color_tests;
 #[cfg(test)]
 #[path = "../tests/unit/app/default_refusal_tests.rs"]
 mod default_refusal_tests;
+
+// These tests live in `tests/unit/app/no_ui_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/app/no_ui_tests.rs"]
+mod no_ui_tests;
