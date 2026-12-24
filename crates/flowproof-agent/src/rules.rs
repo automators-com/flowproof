@@ -1769,61 +1769,7 @@ mod assertions;
 
 mod calc;
 
-mod notepad {
-    use super::*;
-
-    pub(super) fn resolve(step: &SpecStep) -> Result<Vec<ResolvedAction>, RulesError> {
-        match step {
-            SpecStep::Plain(text) => {
-                let trimmed = text.trim();
-                if let Some(rest) = strip_prefix_ci(trimmed, "type ") {
-                    let value = rest.trim();
-                    if value.is_empty() {
-                        return Err(unresolvable(trimmed, "nothing to type"));
-                    }
-                    // The targeted form (`Type … into the "<label>" field`)
-                    // is the shared grammar's: a Find dialog's field is not
-                    // the document. Prose that merely CONTAINS "into the"
-                    // won't parse as that form and stays literal.
-                    if rfind_ci(rest, " into the ").is_some() {
-                        if let Ok(actions) = windows::resolve_plain(text) {
-                            return Ok(actions);
-                        }
-                    }
-                    // Bare `Type <text>` addresses the document, as always.
-                    return Ok(vec![ResolvedAction::TypeText {
-                        target: Target::id(NOTEPAD_EDITOR_ID),
-                        text: value.to_string(),
-                    }]);
-                }
-                // Everything else is the shared action grammar through UIA
-                // (#67): `Press the "Save" button`, `Click "File"`,
-                // `Press Ctrl+S`, ordinals, `id:` targets.
-                windows::resolve_plain(text)
-            }
-            SpecStep::Assert { assert } => {
-                let trimmed = assert.trim();
-                if let Some(rest) = strip_prefix_ci(trimmed, "document contains ") {
-                    let expected = rest.trim();
-                    if expected.is_empty() {
-                        return Err(unresolvable(trimmed, "no expected text"));
-                    }
-                    return Ok(vec![ResolvedAction::AssertText {
-                        target: Target::id(NOTEPAD_EDITOR_ID),
-                        expected: expected.to_string(),
-                        matcher: TextMatch::Contains,
-                        timeout_ms: ASSERT_TIMEOUT_MS,
-                    }]);
-                }
-                // Shared grammar: negatives, counts, field values, presence
-                // — the engine evaluates them on UIA like anywhere else.
-                assertions::resolve(trimmed)
-            }
-            // Out-of-band steps are dispatched before app resolution.
-            other => Err(unresolvable(&other.intent(), "handled before app dispatch")),
-        }
-    }
-}
+mod notepad;
 
 /// The target an action addresses, when it addresses one.
 fn action_target(action: &ResolvedAction) -> Option<&Target> {
@@ -1866,84 +1812,9 @@ fn target_uses_css(target: &Target) -> bool {
 /// so this module's job is not to invent syntax but to say honestly which
 /// of those forms this adapter performs. A form that is merely unimplemented
 /// gets an error naming it, rather than silently doing something else.
-mod windows {
-    use super::*;
+mod windows;
 
-    pub(super) fn resolve(step: &SpecStep) -> Result<Vec<ResolvedAction>, RulesError> {
-        match step {
-            SpecStep::Plain(text) => resolve_plain(text),
-            other => {
-                let actions = sap::resolve(other)?;
-                for action in &actions {
-                    reject_unsupported(&other.intent(), action)?;
-                }
-                Ok(actions)
-            }
-        }
-    }
-
-    /// The generic action grammar, performed through UI Automation. This is
-    /// the whole vocabulary any UIA-driven app gets — `calc` and `notepad`
-    /// fall back here too (#67), so their sugar is an alias layer, not a
-    /// cage.
-    pub(super) fn resolve_plain(text: &str) -> Result<Vec<ResolvedAction>, RulesError> {
-        let actions = web::resolve_plain(text)?;
-        for action in &actions {
-            reject_unsupported(text.trim(), action)?;
-        }
-        Ok(actions)
-    }
-
-    /// v1 scope. Everything rejected here is additive later; saying "not
-    /// implemented" is honest, quietly doing something else is not.
-    fn reject_unsupported(intent: &str, action: &ResolvedAction) -> Result<(), RulesError> {
-        let not_yet = |what: &str| {
-            Err(unresolvable(
-                intent,
-                format!("{what} is not implemented for windows apps yet"),
-            ))
-        };
-        match action {
-            ResolvedAction::ContextClick { .. } => return not_yet("right-click"),
-            ResolvedAction::DoubleClick { .. } => return not_yet("double-click"),
-            ResolvedAction::Hover { .. } => return not_yet("hover"),
-            ResolvedAction::Upload { .. } => return not_yet("upload"),
-            ResolvedAction::Navigate { .. } => return not_yet("`Go to`"),
-            ResolvedAction::Reload => return not_yet("`Reload the page`"),
-            _ => {}
-        }
-        // A `css:` target is a web-ism: a UIA tree has no CSS. Catching it
-        // at parse time beats failing to resolve it against a live app.
-        if let Some(target) = action_target(action) {
-            if target_uses_css(target) {
-                return Err(unresolvable(
-                    intent,
-                    "`css:` selectors are web-only; address a windows control by its \
-                     visible label, or `id:<AutomationId>`",
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-mod sap {
-    use super::*;
-
-    /// SAP GUI shares the generic plain-step grammar (quoted labels are
-    /// text anchors; `"id:wnd[0]/…"` addresses a scripting id directly)
-    /// and the shared assertion grammar. `Go to /nVA01` navigates by
-    /// transaction code — the sap-com driver types it into the command
-    /// field, exactly how a user navigates SAP.
-    pub(super) fn resolve(step: &SpecStep) -> Result<Vec<ResolvedAction>, RulesError> {
-        match step {
-            SpecStep::Plain(text) => web::resolve_plain(text),
-            SpecStep::Assert { assert } => assertions::resolve(assert),
-            // Out-of-band steps are dispatched before app resolution.
-            other => Err(unresolvable(&other.intent(), "handled before app dispatch")),
-        }
-    }
-}
+mod sap;
 
 mod web;
 
