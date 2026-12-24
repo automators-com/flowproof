@@ -97,39 +97,6 @@ fn the_calculator_types_text_that_is_not_a_number_as_written() {
     );
 }
 
-#[test]
-fn the_command_key_has_four_spellings() {
-    for chord in ["meta+v", "win+v", "cmd+v", "Command+V"] {
-        assert_eq!(
-            parse_key_chord(chord),
-            Some(("v".to_string(), vec![KeyModifier::Win])),
-            "{chord}"
-        );
-    }
-}
-
-#[test]
-fn a_cookie_fact_reads_the_way_browsers_spell_it() {
-    assert_eq!(CookieFact::Exists.label(), "present");
-    assert_eq!(CookieFact::HttpOnly.label(), "httpOnly");
-    assert_eq!(CookieFact::Secure.label(), "secure");
-    assert_eq!(CookieFact::Persistent.label(), "persistent");
-}
-
-#[test]
-fn the_whole_surface_is_a_target_token() {
-    assert_eq!(target_from_token("surface"), Some(Target::Surface));
-}
-
-/// A prefix with nothing after it is not a selector: the label is kept
-/// as the text it is.
-#[test]
-fn an_empty_selector_prefix_is_read_as_text() {
-    assert_eq!(target_from_label("css:"), Target::text("css:"));
-    assert_eq!(target_from_label("id: "), Target::text("id: "));
-    assert_eq!(target_from_label("text:"), Target::text("text:"));
-}
-
 /// `x times` is not a count, so the words stay part of the expected text.
 #[test]
 fn a_count_that_is_not_a_number_is_part_of_the_text() {

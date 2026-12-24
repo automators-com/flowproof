@@ -1,0 +1,1 @@
+No user-visible change: the unit tests of `flowproof-driver/src/app.rs` and `flowproof-agent/src/rules.rs` move beside the files split out of them, one test file per source file. Leave this line out of the changelog.
