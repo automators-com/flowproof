@@ -3482,3 +3482,9 @@ mod attribute_style_near_miss_tests;
 #[cfg(test)]
 #[path = "../tests/unit/rules/phrase_parser_tests.rs"]
 mod phrase_parser_tests;
+
+// These tests live in `tests/unit/rules/out_of_band_step_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/rules/out_of_band_step_tests.rs"]
+mod out_of_band_step_tests;
