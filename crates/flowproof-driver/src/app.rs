@@ -2974,3 +2974,9 @@ mod visible_text_tests;
 #[cfg(test)]
 #[path = "../tests/unit/app/url_matches_tests.rs"]
 mod url_matches_tests;
+
+// These tests live in `tests/unit/app/color_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/app/color_tests.rs"]
+mod color_tests;
