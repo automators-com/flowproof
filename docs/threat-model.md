@@ -250,9 +250,9 @@ precisely because the screenshot-redaction guarantee above could be mistaken
 for covering it.
 
 **Mechanism**: on a step failure, `augment_failure()`
-(`crates/flowproof-replay/src/lib.rs:196`) calls `driver.debug_bundle()` and
+(`crates/flowproof-replay/src/lib.rs`) calls `driver.debug_bundle()` and
 writes the result to `<run_dir>/debug/dom.html` and `debug/console.log`. The
-web adapter's implementation (`crates/flowproof-adapters/src/web.rs:2227`,
+web adapter's implementation (`crates/flowproof-adapters/src/web.rs`,
 `fn debug_bundle`) captures `document.documentElement.outerHTML` and the
 accumulated console buffer **verbatim**: neither passes through
 `redact::apply` (which only operates on decoded pixel buffers) nor any
