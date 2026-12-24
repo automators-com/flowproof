@@ -1,0 +1,1 @@
+No user-visible change: tests for the driver defaults and colour table (`flowproof-driver/tests/unit/app/`) and for the hints the step rules give a malformed step (`flowproof-agent/tests/unit/rules/`). Leave this line out of the changelog.

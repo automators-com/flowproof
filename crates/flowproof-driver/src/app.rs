@@ -2974,3 +2974,39 @@ mod visible_text_tests;
 #[cfg(test)]
 #[path = "../tests/unit/app/url_matches_tests.rs"]
 mod url_matches_tests;
+
+// These tests live in `tests/unit/app/color_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/app/color_tests.rs"]
+mod color_tests;
+
+// These tests live in `tests/unit/app/default_refusal_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/app/default_refusal_tests.rs"]
+mod default_refusal_tests;
+
+// These tests live in `tests/unit/app/no_ui_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/app/no_ui_tests.rs"]
+mod no_ui_tests;
+
+// These tests live in `tests/unit/app/boxed_driver_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/app/boxed_driver_tests.rs"]
+mod boxed_driver_tests;
+
+// These tests live in `tests/unit/app/failure_wording_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/app/failure_wording_tests.rs"]
+mod failure_wording_tests;
+
+// These tests live in `tests/unit/app/text_helper_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/app/text_helper_tests.rs"]
+mod text_helper_tests;

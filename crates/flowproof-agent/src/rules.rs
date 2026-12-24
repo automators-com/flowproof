@@ -3452,3 +3452,39 @@ mod spreadsheet_assertion_tests;
 #[cfg(test)]
 #[path = "../tests/unit/rules/capture_download_tests.rs"]
 mod capture_download_tests;
+
+// These tests live in `tests/unit/rules/missing_piece_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/rules/missing_piece_tests.rs"]
+mod missing_piece_tests;
+
+// These tests live in `tests/unit/rules/near_miss_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/rules/near_miss_tests.rs"]
+mod near_miss_tests;
+
+// These tests live in `tests/unit/rules/accepted_phrasing_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/rules/accepted_phrasing_tests.rs"]
+mod accepted_phrasing_tests;
+
+// These tests live in `tests/unit/rules/attribute_style_near_miss_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/rules/attribute_style_near_miss_tests.rs"]
+mod attribute_style_near_miss_tests;
+
+// These tests live in `tests/unit/rules/phrase_parser_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/rules/phrase_parser_tests.rs"]
+mod phrase_parser_tests;
+
+// These tests live in `tests/unit/rules/out_of_band_step_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/rules/out_of_band_step_tests.rs"]
+mod out_of_band_step_tests;
