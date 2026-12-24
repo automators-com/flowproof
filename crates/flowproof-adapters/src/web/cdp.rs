@@ -167,3 +167,9 @@ pub(super) fn retry_on_transport_fault_with<T>(
         }
     }
 }
+
+// These tests live in `tests/unit/web/cdp.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/web/cdp.rs"]
+mod tests;

@@ -21,9 +21,6 @@ use headless_chrome::{Browser, LaunchOptions};
 use crate::AdapterError;
 
 mod scene;
-// Only the unit tests reach into the scene helpers from outside their file.
-#[cfg(test)]
-use scene::*;
 
 mod click;
 use click::*;
@@ -109,18 +106,6 @@ fn unclaimed_downloads<'a>(
 ) -> Vec<&'a std::path::PathBuf> {
     current.iter().filter(|p| !claimed.contains(*p)).collect()
 }
-
-// These tests live in `tests/unit/web/native_hint_tests.rs`. They are still this module's child,
-// so they reach its private items through `super`.
-#[cfg(test)]
-#[path = "../tests/unit/web/native_hint_tests.rs"]
-mod native_hint_tests;
-
-// These tests live in `tests/unit/web/shared_browser_guard_tests.rs`. They are still this module's child,
-// so they reach its private items through `super`.
-#[cfg(test)]
-#[path = "../tests/unit/web/shared_browser_guard_tests.rs"]
-mod shared_browser_guard_tests;
 
 /// How long an open request counts as the page still loading. A long-poll,
 /// a streamed response, or a request whose finish event never arrives stays
@@ -314,18 +299,6 @@ impl WebAppDriver {
         self.network_inflight.idle()
     }
 }
-
-// These tests live in `tests/unit/web/transport_retry_tests.rs`. They are still this module's child,
-// so they reach its private items through `super`.
-#[cfg(test)]
-#[path = "../tests/unit/web/transport_retry_tests.rs"]
-mod transport_retry_tests;
-
-// These tests live in `tests/unit/web/cdp_timeout_tests.rs`. They are still this module's child,
-// so they reach its private items through `super`.
-#[cfg(test)]
-#[path = "../tests/unit/web/cdp_timeout_tests.rs"]
-mod cdp_timeout_tests;
 
 impl Drop for WebAppDriver {
     fn drop(&mut self) {
@@ -1454,14 +1427,8 @@ impl AppDriver for WebAppDriver {
     }
 }
 
-// These tests live in `tests/unit/web/tests.rs`. They are still this module's child,
+// These tests live in `tests/unit/web.rs`. They are still this module's child,
 // so they reach its private items through `super`.
 #[cfg(test)]
-#[path = "../tests/unit/web/tests.rs"]
+#[path = "../tests/unit/web.rs"]
 mod tests;
-
-// These tests live in `tests/unit/web/startup_tab_tests.rs`. They are still this module's child,
-// so they reach its private items through `super`.
-#[cfg(test)]
-#[path = "../tests/unit/web/startup_tab_tests.rs"]
-mod startup_tab_tests;

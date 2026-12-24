@@ -455,3 +455,9 @@ pub(super) fn force_kill_pid(pid: u32) {
             .status();
     }
 }
+
+// These tests live in `tests/unit/web/browser.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/web/browser.rs"]
+mod tests;

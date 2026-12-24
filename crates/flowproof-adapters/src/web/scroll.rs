@@ -350,3 +350,9 @@ impl WebAppDriver {
         }
     }
 }
+
+// These tests live in `tests/unit/web/scroll.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/web/scroll.rs"]
+mod tests;

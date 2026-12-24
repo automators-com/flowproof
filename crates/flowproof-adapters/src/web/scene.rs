@@ -647,3 +647,9 @@ impl WebAppDriver {
         Ok(rects)
     }
 }
+
+// These tests live in `tests/unit/web/scene.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/web/scene.rs"]
+mod tests;
