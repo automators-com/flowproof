@@ -2992,3 +2992,9 @@ mod default_refusal_tests;
 #[cfg(test)]
 #[path = "../tests/unit/app/no_ui_tests.rs"]
 mod no_ui_tests;
+
+// These tests live in `tests/unit/app/boxed_driver_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/app/boxed_driver_tests.rs"]
+mod boxed_driver_tests;
