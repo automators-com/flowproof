@@ -174,3 +174,9 @@ pub struct DebugBundle {
     /// Recent console/log lines, oldest first (bounded ring buffer).
     pub console: Vec<String>,
 }
+
+// These tests live in `tests/unit/app/browser_config.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/app/browser_config.rs"]
+mod tests;

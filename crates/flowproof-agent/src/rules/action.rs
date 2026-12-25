@@ -476,3 +476,9 @@ pub(super) fn target_uses_css(target: &Target) -> bool {
         _ => false,
     }
 }
+
+// These tests live in `tests/unit/rules/action.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/rules/action.rs"]
+mod tests;

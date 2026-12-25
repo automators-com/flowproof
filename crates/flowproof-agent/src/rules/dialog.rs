@@ -114,3 +114,9 @@ pub(super) fn parse_dialog_message(step: &str, rest: &str) -> Result<Option<Stri
     }
     Ok(Some(message.to_string()))
 }
+
+// These tests live in `tests/unit/rules/dialog.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/rules/dialog.rs"]
+mod tests;

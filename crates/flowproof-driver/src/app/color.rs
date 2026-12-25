@@ -267,3 +267,9 @@ pub(super) fn named_css_color(name: &str) -> Option<[u8; 4]> {
     };
     Some([rgb[0], rgb[1], rgb[2], 255])
 }
+
+// These tests live in `tests/unit/app/color.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/app/color.rs"]
+mod tests;

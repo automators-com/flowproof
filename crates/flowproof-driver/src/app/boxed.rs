@@ -337,3 +337,9 @@ impl AppDriver for Box<dyn AppDriver> {
         (**self).stage_browser(config)
     }
 }
+
+// These tests live in `tests/unit/app/boxed.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/app/boxed.rs"]
+mod tests;

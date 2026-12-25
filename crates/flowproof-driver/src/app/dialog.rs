@@ -72,3 +72,9 @@ pub fn verify_dialog(expected: &DialogArm, fired: Option<&FiredDialog>) -> Resul
     }
     Ok(())
 }
+
+// These tests live in `tests/unit/app/dialog.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/app/dialog.rs"]
+mod tests;

@@ -172,3 +172,9 @@ pub(super) fn starts_with_word_ci(text: &str, word: &str) -> bool {
     strip_prefix_ci(text, word)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
 }
+
+// These tests live in `tests/unit/rules/text.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/rules/text.rs"]
+mod tests;

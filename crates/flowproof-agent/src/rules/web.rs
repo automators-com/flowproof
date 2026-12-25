@@ -825,3 +825,9 @@ pub(super) fn resolve_plain(text: &str) -> Result<Vec<ResolvedAction>, RulesErro
              'Press <Key>', or 'Wait until page shows <text>'",
     ))
 }
+
+// These tests live in `tests/unit/rules/web.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/rules/web.rs"]
+mod tests;

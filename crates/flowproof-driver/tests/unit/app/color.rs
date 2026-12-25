@@ -1,11 +1,62 @@
-//! Unit tests for `src/app.rs`. Compiled as that file's `color_tests` module
+//! Unit tests for `src/app/color.rs`. Compiled as that file's `tests` module
 //! (see the `#[path]` there), not as an integration test: nothing in
 //! `tests/unit/` is a test target of its own.
-//!
-//! Every CSS colour name a `style` check may be written with, and the
-//! `rgb()` forms a browser may report.
 
 use super::{parse_css_color, style_matches};
+
+#[test]
+fn colors_compare_canonically() {
+    // Every spelling of pure red parses to the same RGBA as the computed
+    // `rgb(255, 0, 0)`, so a spec may write any of them.
+    let red = parse_css_color("rgb(255, 0, 0)").expect("computed red");
+    for spelling in [
+        "red",
+        "#f00",
+        "#ff0000",
+        "#FF0000",
+        "rgb(255,0,0)",
+        "rgba(255, 0, 0, 1)",
+    ] {
+        assert_eq!(parse_css_color(spelling), Some(red), "'{spelling}' == red");
+    }
+    // Different colors are not equal.
+    assert_ne!(parse_css_color("green"), parse_css_color("lime"));
+    assert_eq!(parse_css_color("green"), Some([0, 128, 0, 255]));
+    // Alpha participates: translucent red is not opaque red.
+    assert_ne!(parse_css_color("rgba(255,0,0,0.5)"), Some(red));
+    // Non-colors do not parse.
+    assert_eq!(parse_css_color("not-a-color"), None);
+    assert_eq!(parse_css_color("100px"), None);
+}
+
+#[test]
+fn style_matches_colors_and_keywords() {
+    // Canonical color equality, both polarities.
+    assert_eq!(
+        style_matches("color", "red", false, "rgb(255, 0, 0)"),
+        Ok(true)
+    );
+    assert_eq!(
+        style_matches("color", "green", true, "rgb(255, 0, 0)"),
+        Ok(true)
+    );
+    assert_eq!(
+        style_matches("color", "green", false, "rgb(255, 0, 0)"),
+        Ok(false)
+    );
+    // text-transform is a case-insensitive keyword compare.
+    assert_eq!(
+        style_matches("text-transform", "UPPERCASE", false, "uppercase"),
+        Ok(true)
+    );
+    // An unparseable computed color fails naming what was seen, whatever
+    // the polarity.
+    assert!(style_matches("color", "red", false, "chartreuseish").is_err());
+    assert!(style_matches("color", "red", true, "chartreuseish").is_err());
+}
+
+// Every CSS colour name a `style` check may be written with, and the
+// `rgb()` forms a browser may report.
 
 /// Each name with the value the CSS named-colour list gives it. The value
 /// is written as hex, so a wrong entry in the table fails here instead of

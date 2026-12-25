@@ -320,3 +320,9 @@ impl std::fmt::Display for UiaSelector {
         write!(f, "{}", parts.join(","))
     }
 }
+
+// These tests live in `tests/unit/app/selector.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/app/selector.rs"]
+mod tests;
