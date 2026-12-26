@@ -2715,3 +2715,9 @@ mod app_and_window_tests;
 #[cfg(test)]
 #[path = "../tests/unit/spec/security_spine_tests.rs"]
 mod security_spine_tests;
+
+// These tests live in `tests/unit/spec/step_form_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/spec/step_form_tests.rs"]
+mod step_form_tests;
