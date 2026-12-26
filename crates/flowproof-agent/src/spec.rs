@@ -2727,3 +2727,9 @@ mod step_form_tests;
 #[cfg(test)]
 #[path = "../tests/unit/spec/foreach_tests.rs"]
 mod foreach_tests;
+
+// These tests live in `tests/unit/spec/surface_rule_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/spec/surface_rule_tests.rs"]
+mod surface_rule_tests;
