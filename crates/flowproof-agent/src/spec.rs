@@ -2733,3 +2733,9 @@ mod foreach_tests;
 #[cfg(test)]
 #[path = "../tests/unit/spec/surface_rule_tests.rs"]
 mod surface_rule_tests;
+
+// These tests live in `tests/unit/spec/flow_rule_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../tests/unit/spec/flow_rule_tests.rs"]
+mod flow_rule_tests;
