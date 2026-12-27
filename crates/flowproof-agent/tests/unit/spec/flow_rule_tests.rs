@@ -3,7 +3,7 @@
 //! `tests/unit/` is a test target of its own.
 //!
 //! Flow-level settings checked when a spec is read: the window, the pinned
-//! clock, the control id, and the suite file beside the flow.
+//! clock, the control id and a named session.
 
 use super::*;
 
@@ -120,22 +120,4 @@ fn a_named_session_in_a_suite_with_no_identities_says_none_are_declared() {
         .dereference_session(&std::collections::BTreeMap::new(), true)
         .expect_err("the suite declares no identity");
     assert!(err.contains("declared identities: none declared"), "{err}");
-}
-
-/// A `suite.yaml` that exists but cannot be read as a file is reported
-/// with its path, not treated as "no suite".
-#[test]
-fn a_suite_file_that_cannot_be_read_is_reported_with_its_path() {
-    let dir = std::env::temp_dir().join(format!(
-        "flowproof-spec-unreadable-suite-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(dir.join("suite.yaml")).expect("a directory named suite.yaml");
-    let result = SuiteManifest::load_from_dir(&dir);
-    std::fs::remove_dir_all(&dir).ok();
-    match result {
-        Err(SpecError::Io { path, .. }) => assert!(path.ends_with("suite.yaml"), "{path}"),
-        Err(other) => panic!("expected a read error, got {other}"),
-        Ok(_) => panic!("a directory is not a readable suite file"),
-    }
 }

@@ -164,3 +164,9 @@ impl SuiteManifest {
         Ok(None)
     }
 }
+
+// These tests live in `tests/unit/spec/suite.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/spec/suite.rs"]
+mod tests;
