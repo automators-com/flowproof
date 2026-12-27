@@ -224,3 +224,9 @@ impl SessionRef {
         }
     }
 }
+
+// These tests live in `tests/unit/spec/app.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/spec/app.rs"]
+mod tests;
