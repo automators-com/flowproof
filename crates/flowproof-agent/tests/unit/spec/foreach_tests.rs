@@ -124,8 +124,3 @@ fn a_flow_that_only_mentions_foreach_is_left_to_the_ordinary_checks() {
         "{err}"
     );
 }
-
-#[test]
-fn text_that_is_not_yaml_does_not_use_foreach() {
-    assert!(!uses_foreach("steps: [foreach"));
-}

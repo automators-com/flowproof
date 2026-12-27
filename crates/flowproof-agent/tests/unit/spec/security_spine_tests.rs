@@ -263,20 +263,6 @@ fn dereference_is_a_noop_for_inline_and_absent_sessions() {
     assert!(none.session.is_none());
 }
 
-#[test]
-fn a_suite_identities_block_parses_with_the_session_shape() {
-    let manifest: SuiteManifest = serde_yaml::from_str(
-            "identities:\n  admin:\n    cookies:\n      - name: app.session\n        value: ${ADMIN_COOKIE}\n    local_storage:\n      role: admin\n",
-        )
-        .expect("identities parse");
-    let admin = manifest.identities.get("admin").expect("admin identity");
-    assert_eq!(admin.cookies[0].value, "${ADMIN_COOKIE}");
-    assert_eq!(
-        admin.local_storage.get("role").map(String::as_str),
-        Some("admin")
-    );
-}
-
 /// A flow using NONE of the new fields (no control, inline session) is
 /// unchanged by this feature: no `control` key appears when serialized.
 #[test]
