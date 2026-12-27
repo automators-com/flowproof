@@ -587,3 +587,9 @@ impl SpecStep {
         }
     }
 }
+
+// These tests live in `tests/unit/spec/step.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/spec/step.rs"]
+mod tests;
