@@ -1,0 +1,1 @@
+No user-visible change: more tests for `flowproof-cli/src/agent_flow.rs`, covering its refusals, the doctor report for a misbehaving agent, and how the model key is sent. Leave this line out of the changelog.
