@@ -97,13 +97,13 @@ mean the run will succeed); the achieved tier is decided *after* the run.
 On **macOS and any other platform**, `Containment::command_flow()`
 unconditionally returns `NotContained(...)`, a true no-op, no filter of any
 kind installed. What makes the no-op safe is `check_egress()`
-(`agent_flow.rs:847`): if a flow declares `assert_no_egress` and containment
+(`agent_flow/egress.rs`): if a flow declares `assert_no_egress` and containment
 isn't enforced, record mints no trace and replay fails the flow, "assert_no_egress
-cannot certify" (`agent_flow.rs:864`), with **no bypass flag**.
+cannot certify" (`agent_flow/egress.rs`, `check_egress`), with **no bypass flag**.
 
 **Not covered (real gap)**: `allow_egress` declared *without*
 `assert_no_egress` degrades silently to a warning
-(`egress_warning()`, `agent_flow.rs:912-940`) on any platform where
+(`egress_warning()`, `agent_flow/egress.rs`) on any platform where
 containment isn't enforced: the allow-list is not applied, and the agent can
 reach anything. This exists so existing macOS/Windows flows that only
 declare an allow-list don't all start failing, but it means an allow-list
