@@ -1413,3 +1413,176 @@ fn an_agent_flow_in_a_folder_run_fails_or_errors_like_any_other_flow() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ---- which model a recording talks to, and with which key ----
+
+/// `flowproof` as its own process with no model and no key configured, so
+/// each test below sets exactly the variables it is about. A child's
+/// environment is its own: nothing here touches this process, so these
+/// tests need no `lock_env`.
+fn flowproof_without_a_model() -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_flowproof"));
+    for var in [
+        "FLOWPROOF_AGENT_UPSTREAM",
+        "OPENAI_BASE_URL",
+        "FLOWPROOF_AGENT_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+    ] {
+        command.env_remove(var);
+    }
+    command
+}
+
+/// A one-prompt flow whose only check is the reply text.
+fn write_reply_spec(dir: &Path, agent_py: &Path) -> PathBuf {
+    let spec = dir.join("reply.flow.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            "name: Reply only\n\
+             app: agent\n\
+             agent:\n  command: python3 {agent}\n\
+             steps:\n\
+             \x20 - prompt: What is the weather in Nairobi?\n\
+             \x20 - assert: reply contains sunny\n",
+            agent = agent_py.display()
+        ),
+    )
+    .expect("spec");
+    spec
+}
+
+/// A model that answers every request with the same text and keeps each
+/// request it was sent, headers included.
+fn remembering_model() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(8) {
+            let Ok(mut stream) = stream else { continue };
+            let request = read_http_request(&mut stream);
+            sink.lock().unwrap_or_else(|p| p.into_inner()).push(request);
+            let body = serde_json::json!({
+                "choices": [{"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "It is sunny in Nairobi."}}]
+            })
+            .to_string();
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        }
+    });
+    (format!("http://127.0.0.1:{port}/v1"), seen)
+}
+
+/// The `authorization` header of the first request the model was sent.
+fn authorization_sent(seen: &std::sync::Mutex<Vec<String>>) -> String {
+    let seen = seen.lock().unwrap_or_else(|p| p.into_inner());
+    let request = seen.first().expect("the model was called");
+    request
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("authorization")
+                .then(|| value.trim().to_string())
+        })
+        .unwrap_or_else(|| panic!("no authorization header in: {request}"))
+}
+
+/// Recording needs a real model. With none configured it says which
+/// variables name one, and writes no trace.
+#[test]
+fn recording_with_no_model_configured_names_the_variables_to_set() {
+    let dir = work_dir("no-model");
+    let agent_py = dir.join("agent.py");
+    std::fs::write(&agent_py, FAKE_AGENT).expect("agent");
+    let spec = write_reply_spec(&dir, &agent_py);
+
+    let output = flowproof_without_a_model()
+        .args(["record", "--allow-exec", spec.to_str().expect("utf8")])
+        .output()
+        .expect("flowproof runs");
+
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("needs a real model to record against"),
+        "{said}"
+    );
+    assert!(
+        said.contains("FLOWPROOF_AGENT_UPSTREAM or OPENAI_BASE_URL"),
+        "{said}"
+    );
+    assert!(!dir.join("reply.trace.jsonl").exists(), "no cassette");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A key that already names its scheme is sent as written, not wrapped in
+/// `Bearer`.
+#[test]
+fn a_key_that_names_its_scheme_is_sent_as_written() {
+    let dir = work_dir("key-scheme");
+    let agent_py = dir.join("agent.py");
+    std::fs::write(&agent_py, FAKE_AGENT).expect("agent");
+    let spec = write_reply_spec(&dir, &agent_py);
+    let (model, seen) = remembering_model();
+
+    let output = flowproof_without_a_model()
+        .env("FLOWPROOF_AGENT_UPSTREAM", model)
+        .env("FLOWPROOF_AGENT_KEY", "Token test-key-1")
+        .args(["record", "--allow-exec", spec.to_str().expect("utf8")])
+        .output()
+        .expect("flowproof runs");
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(authorization_sent(&seen), "Token test-key-1");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A blank key variable is skipped for the next one, and an Anthropic key is
+/// handed on bare: that provider takes the raw key, so `Bearer` in front of
+/// it would be wrong.
+#[test]
+fn a_blank_key_is_skipped_and_an_anthropic_key_is_passed_bare() {
+    let dir = work_dir("key-bare");
+    let agent_py = dir.join("agent.py");
+    std::fs::write(&agent_py, FAKE_AGENT).expect("agent");
+    let spec = write_reply_spec(&dir, &agent_py);
+    let (model, seen) = remembering_model();
+
+    let output = flowproof_without_a_model()
+        .env("FLOWPROOF_AGENT_UPSTREAM", model)
+        .env("FLOWPROOF_AGENT_KEY", "  ")
+        .env("ANTHROPIC_API_KEY", "test-key-2")
+        .args(["record", "--allow-exec", spec.to_str().expect("utf8")])
+        .output()
+        .expect("flowproof runs");
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(authorization_sent(&seen), "test-key-2");
+    std::fs::remove_dir_all(&dir).ok();
+}

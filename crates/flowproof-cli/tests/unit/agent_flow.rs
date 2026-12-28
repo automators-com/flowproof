@@ -2799,3 +2799,252 @@ fn an_event_free_mcp_lane_round_trips_byte_identical() {
         "event-free lane round-trips byte-identical"
     );
 }
+
+// ---- refusals and edges of the plan, the verdicts and the reports ----
+
+/// `reply is` is the alias of `reply contains`; any other `assert:` wording
+/// is refused with the text the author wrote.
+#[test]
+fn an_agent_assert_accepts_reply_is_and_names_any_other_form() {
+    assert_eq!(
+        parse_reply_contains("  reply is sunny  ").expect("the alias"),
+        "sunny"
+    );
+    let err = parse_reply_contains("the tool was called").expect_err("an unsupported form");
+    assert!(
+        err.contains("only supports `reply contains <text>`"),
+        "{err}"
+    );
+    assert!(err.contains("`the tool was called`"), "{err}");
+}
+
+#[test]
+fn a_server_name_becomes_an_env_safe_suffix() {
+    assert_eq!(env_suffix("my-server.v2"), "MY_SERVER_V2");
+}
+
+/// The refusal `plan` gives for `spec`.
+fn plan_error(spec: &FlowSpec) -> String {
+    match plan(spec) {
+        Ok(_) => panic!("the plan must be refused"),
+        Err(err) => err,
+    }
+}
+
+#[test]
+fn an_interactive_step_beside_predefined_deliveries_is_refused() {
+    let spec = FlowSpec::parse(
+        "name: n\napp: agent\nagent:\n  command: x\nsteps:\n  - conversation: interactive\n  - conversation:\n      - user: hi\n",
+    )
+    .expect("parses");
+    let err = plan_error(&spec);
+    assert!(
+        err.contains("cannot be mixed with predefined deliveries"),
+        "{err}"
+    );
+}
+
+/// The spec parser refuses this shape, so it is built by hand: the plan
+/// still says what is missing instead of assuming the parser ran.
+#[test]
+fn an_agent_block_with_neither_command_nor_url_cannot_be_planned() {
+    let mut spec =
+        FlowSpec::parse("name: n\napp: agent\nagent:\n  command: x\nsteps:\n  - prompt: hi\n")
+            .expect("parses");
+    spec.agent.as_mut().expect("the agent block").command = None;
+    let err = plan_error(&spec);
+    assert!(
+        err.contains("needs an agent.command or an agent.url"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_url_driven_agent_keeps_its_request_headers() {
+    let spec = FlowSpec::parse(
+        "name: n\napp: agent\nagent:\n  url: http://127.0.0.1:9/run\n  proxy_port: 4010\n  headers:\n    x-tenant: acme\nsteps:\n  - prompt: hi\n",
+    )
+    .expect("parses");
+    let planned = match plan(&spec) {
+        Ok(planned) => planned,
+        Err(err) => panic!("a url flow plans: {err}"),
+    };
+    let Driver::Http { headers, .. } = &planned.driver else {
+        panic!("a url flow gets the http driver");
+    };
+    assert_eq!(headers.get("x-tenant").map(String::as_str), Some("acme"));
+}
+
+/// The `reproduced` rule at the MCP boundary: an agent that made fewer calls
+/// than the recording holds did not reproduce it, even with no divergence.
+#[test]
+fn http_mcp_replay_with_fewer_calls_than_recorded_fails() {
+    let mut trace = BTreeMap::new();
+    trace.insert(
+        "remote".to_string(),
+        McpServerTrace {
+            mocks: BTreeMap::new(),
+            calls: vec![McpCall {
+                method: "tools/call".into(),
+                params: serde_json::json!({ "name": "get_weather", "arguments": { "city": "Paris" } }),
+                result: serde_json::json!({ "content": [] }),
+            }],
+            events: Vec::new(),
+        },
+    );
+    let spec = http_mcp_spec("http://unused/mcp", false);
+    let ctx = McpContext::setup(&spec, "replay", &trace)
+        .expect("setup")
+        .expect("some");
+    // The agent never calls the listener.
+    let why = ctx.check_replay(&spec, &trace).expect_err("must fail");
+    assert!(
+        why.contains("the agent made 0 MCP calls to `remote`, the recording has 1"),
+        "{why}"
+    );
+}
+
+/// The secret-leak scan reads each MCP lane as its own named element, so a
+/// failure can say where the secret appeared.
+#[test]
+fn each_mcp_lane_is_a_named_part_of_the_secret_scan() {
+    let mut mcp = BTreeMap::new();
+    mcp.insert(
+        "weather".to_string(),
+        McpServerTrace {
+            mocks: BTreeMap::new(),
+            calls: vec![McpCall {
+                method: "tools/call".into(),
+                params: serde_json::json!({ "name": "get_weather", "arguments": { "city": "Nairobi" } }),
+                result: serde_json::json!({ "isError": false }),
+            }],
+            events: Vec::new(),
+        },
+    );
+    let corpus = secret_corpus(&neutral_cassette("hi", "x"), &mcp, None);
+    let (_, lane) = corpus
+        .iter()
+        .find(|(name, _)| name == "the `weather` MCP lane")
+        .expect("the lane is named");
+    assert!(lane.contains("Nairobi"), "{lane}");
+}
+
+/// Both asserted kinds have their own supervisor half. A fault on either one
+/// blinds the check, and a fault both halves report is listed once.
+#[cfg(unix)]
+#[test]
+fn a_fault_on_either_supervisor_half_blinds_the_side_effect_check() {
+    let mut plan = egress_plan(false, vec![]);
+    plan.no_side_effects = vec![KIND_FS_WRITE.to_string(), KIND_HTTP_REQUEST.to_string()];
+    let mut run = egress_run_with(
+        vec![],
+        vec!["connect: EPERM".into(), "openat2: EPERM".into()],
+    );
+    run.observed = true;
+    run.fs.faults = vec!["openat2: EPERM".into()];
+    let err = match check_side_effects(&plan, &run, ws()) {
+        Ok(_) => panic!("a blind supervisor cannot certify"),
+        Err(err) => err,
+    };
+    assert!(err.contains("could not adjudicate 2 trapped"), "{err}");
+    assert!(err.contains("connect: EPERM"), "{err}");
+    assert_eq!(err.matches("openat2: EPERM").count(), 1, "{err}");
+}
+
+#[test]
+fn a_delivery_with_no_reply_says_so() {
+    let mut output = Vec::new();
+    report_settle(
+        &mut output,
+        &flowproof_adapters::agent_runner::SettleOutcome {
+            settled: true,
+            reply: None,
+        },
+    )
+    .expect("writes");
+    assert_eq!(String::from_utf8_lossy(&output), "Agent> (no reply)\n");
+}
+
+/// An agent killed by a signal has no exit code; the message says that
+/// instead of printing a number it does not have.
+#[test]
+fn an_agent_that_died_without_an_exit_code_is_reported_that_way() {
+    let mut run = empty_run();
+    run.exit_code = None;
+    let err = require_progress(&run, &Cassette::default(), &egress_plan(false, vec![]))
+        .expect_err("nothing was captured");
+    assert!(err.contains("The agent exited with no code"), "{err}");
+}
+
+#[test]
+fn a_trace_that_cannot_be_read_has_no_blocked_destinations() {
+    assert!(egress_blocked(Path::new("/nonexistent/flowproof/agent.trace.jsonl")).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_effect_with_no_path_keeps_only_its_capture_note() {
+    assert_eq!(
+        hygiene(None, Some("path unreadable"), ws()),
+        (None, Some("path unreadable".to_string()))
+    );
+}
+
+/// What `record_interactive` refuses for the flow text `text`, saved as
+/// `file` in a fresh directory. Nothing is typed and no agent starts.
+fn interactive_refusal(text: &str, file: &str) -> String {
+    let dir = ConversationTestDir::new();
+    let path = dir.path().join(file);
+    std::fs::write(&path, text).expect("conversation fixture");
+    let spec = FlowSpec::parse(text).expect("conversation fixture");
+    record_interactive(
+        &spec,
+        &path,
+        &dir.path().join("trace.json"),
+        &mut std::io::Cursor::new(b"hi\ndone\n"),
+        &mut Vec::new(),
+    )
+    .expect_err("the conversation must be refused")
+}
+
+/// The typed conversation replaces one placeholder line; with two there is
+/// no telling which one it belongs to.
+#[test]
+fn a_typed_conversation_refuses_two_placeholder_steps() {
+    let err = interactive_refusal(
+        "name: twice\napp: agent\nagent:\n  command: python3 -c pass\nsteps:\n  - conversation: interactive\n  - conversation: interactive\n",
+        "twice.flow.yaml",
+    );
+    assert!(err.contains("found 2"), "{err}");
+}
+
+#[test]
+fn a_typed_conversation_refuses_a_url_driven_agent() {
+    let err = interactive_refusal(
+        "name: service\napp: agent\nagent:\n  url: http://127.0.0.1:9/run\n  proxy_port: 4010\nsteps:\n  - conversation: interactive\n",
+        "service.flow.yaml",
+    );
+    assert!(
+        err.contains("only supports agent.command today, not agent.url"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_typed_conversation_names_a_flow_file_it_cannot_read() {
+    let dir = ConversationTestDir::new();
+    let spec = FlowSpec::parse(
+        "name: gone\napp: agent\nagent:\n  command: python3 -c pass\nsteps:\n  - conversation: interactive\n",
+    )
+    .expect("conversation fixture");
+    let err = record_interactive(
+        &spec,
+        &dir.path().join("missing.flow.yaml"),
+        &dir.path().join("trace.json"),
+        &mut std::io::Cursor::new(b"hi\ndone\n"),
+        &mut Vec::new(),
+    )
+    .expect_err("the file is not there");
+    assert!(err.starts_with("reading "), "{err}");
+    assert!(err.contains("missing.flow.yaml"), "{err}");
+}

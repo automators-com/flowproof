@@ -81,3 +81,112 @@ fn a_command_that_does_not_exist_is_an_error() {
     ]);
     assert_ne!(code, 0);
 }
+
+/// Run `flowproof doctor --agent <agent> --json` as its own process and
+/// return the exit code with the report it printed.
+fn doctor_json(agent: &std::path::Path, timeout: &str) -> (Option<i32>, serde_json::Value) {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_flowproof"))
+        .args([
+            "doctor",
+            "--agent",
+            agent.to_str().expect("utf8"),
+            "--timeout",
+            timeout,
+            "--json",
+        ])
+        .output()
+        .expect("flowproof runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let report = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("stdout is one JSON report ({e}): {stdout}"));
+    (output.status.code(), report)
+}
+
+/// The messages of every check called `name` in a doctor report.
+fn checks(report: &serde_json::Value, name: &str) -> Vec<String> {
+    report["checks"]
+        .as_array()
+        .expect("the report lists its checks")
+        .iter()
+        .filter(|check| check["name"] == name)
+        .map(|check| check["message"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// An agent still running at the deadline is stopped and reported as an
+/// observation, with the note about a child that outlives it. It never
+/// reached the proxy, so doctor still fails.
+#[test]
+fn an_agent_still_running_at_the_timeout_is_stopped_and_reported() {
+    let dir = work_dir("hangs");
+    let agent = script(&dir, "agent.sh", "#!/bin/sh\nexec sleep 20\n");
+    let (code, report) = doctor_json(&agent, "1");
+    assert_ne!(code, Some(0), "nothing reached the proxy: {report}");
+    assert_eq!(report["pass"], false, "{report}");
+    let timeout = checks(&report, "timeout");
+    assert_eq!(timeout.len(), 2, "{report}");
+    assert!(
+        timeout[0].contains("still running after 1s and was stopped"),
+        "{report}"
+    );
+    assert!(timeout[1].contains("not the tree"), "{report}");
+    assert!(checks(&report, "exit").is_empty(), "{report}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An agent killed by a signal has no exit code to print.
+#[test]
+fn an_agent_killed_by_a_signal_is_reported_with_no_exit_code() {
+    let dir = work_dir("killed");
+    let agent = script(&dir, "agent.sh", "#!/bin/sh\nkill -9 $$\n");
+    let (code, report) = doctor_json(&agent, "30");
+    assert_ne!(code, Some(0), "nothing reached the proxy: {report}");
+    assert_eq!(
+        checks(&report, "exit"),
+        ["the agent exited with no code"],
+        "{report}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The JSON report of a wired agent passes and carries the verdict.
+#[test]
+fn a_wired_agent_passes_in_the_json_report() {
+    let dir = work_dir("wired-json");
+    let agent = script(
+        &dir,
+        "agent.sh",
+        "#!/bin/sh\n\
+         curl -sS -X POST \"$OPENAI_BASE_URL/chat/completions\" \
+           -H 'content-type: application/json' \
+           -d '{\"model\":\"x\",\"messages\":[]}' >/dev/null\n",
+    );
+    let (code, report) = doctor_json(&agent, "30");
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["area"], "agent", "{report}");
+    assert_eq!(report["pass"], true, "{report}");
+    assert_eq!(checks(&report, "verdict").len(), 1, "{report}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The JSON report of an unwired agent fails on the wiring check and keeps
+/// what the agent wrote to stderr, the only clue to where it called instead.
+#[test]
+fn an_unwired_agent_fails_in_the_json_report_with_its_stderr() {
+    let dir = work_dir("unwired-json");
+    let agent = script(
+        &dir,
+        "agent.sh",
+        "#!/bin/sh\necho \"would call ${MY_OWN_GATEWAY:-https://real.example}\" >&2\n",
+    );
+    let (code, report) = doctor_json(&agent, "30");
+    assert_ne!(code, Some(0), "{report}");
+    assert_eq!(report["pass"], false, "{report}");
+    assert_eq!(checks(&report, "wiring").len(), 1, "{report}");
+    assert_eq!(
+        checks(&report, "stderr"),
+        ["would call https://real.example"],
+        "{report}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
