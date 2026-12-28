@@ -402,3 +402,9 @@ pub(super) fn stdio_env_var_name(server: &str) -> String {
 pub(super) fn url_env_var_name(server: &str) -> String {
     format!("FLOWPROOF_MCP_URL_{}", env_suffix(server))
 }
+
+// These tests live in `tests/unit/agent_flow/mcp.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/agent_flow/mcp.rs"]
+mod tests;
