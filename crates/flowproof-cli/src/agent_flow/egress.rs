@@ -208,3 +208,9 @@ pub(super) fn egress_failure_message(undeclared: &[EgressEvent]) -> String {
          from the agent"
     )
 }
+
+// These tests live in `tests/unit/agent_flow/egress.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/agent_flow/egress.rs"]
+mod tests;

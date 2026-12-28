@@ -80,3 +80,9 @@ pub(super) struct McpServerTrace {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) events: Vec<McpServerEvent>,
 }
+
+// These tests live in `tests/unit/agent_flow/trace.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/agent_flow/trace.rs"]
+mod tests;

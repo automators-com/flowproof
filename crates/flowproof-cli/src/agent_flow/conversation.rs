@@ -395,3 +395,9 @@ pub fn record_interactive(
 
     Ok(deliveries.len())
 }
+
+// These tests live in `tests/unit/agent_flow/conversation.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/agent_flow/conversation.rs"]
+mod tests;

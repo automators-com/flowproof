@@ -238,3 +238,9 @@ pub(super) fn warn_unprotected_tools(spec: &FlowSpec, plan: &Plan, phase: &str) 
         eprintln!("{warning}");
     }
 }
+
+// These tests live in `tests/unit/agent_flow/checks.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/agent_flow/checks.rs"]
+mod tests;

@@ -379,3 +379,9 @@ pub(super) fn plan(spec: &FlowSpec) -> Result<Plan, String> {
 pub(super) fn parse_expectation(text: &str) -> Result<ToolCallExpectation, String> {
     flowproof_agent::agent_steps::parse(text).map_err(|e| e.to_string())
 }
+
+// These tests live in `tests/unit/agent_flow/plan.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/agent_flow/plan.rs"]
+mod tests;
