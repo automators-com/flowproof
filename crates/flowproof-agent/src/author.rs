@@ -16,34 +16,8 @@ mod prompt;
 use prompt::*;
 mod data_policy;
 pub use data_policy::*;
-
-/// Machine-readable reason emitted when a remembered-value reference is
-/// ambiguous. `author_step` serializes this as the `AgentError::Authoring`
-/// reason so the recorder can lift it into its structured clarification.
-pub const CAPTURE_AMBIGUITY_KIND: &str = "capture_reference_ambiguity";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CaptureAmbiguity {
-    pub kind: String,
-    pub reference: String,
-    pub candidates: Vec<String>,
-}
-
-impl CaptureAmbiguity {
-    fn new(reference: impl Into<String>, mut candidates: Vec<String>) -> Self {
-        candidates.sort();
-        candidates.dedup();
-        Self {
-            kind: CAPTURE_AMBIGUITY_KIND.into(),
-            reference: reference.into(),
-            candidates,
-        }
-    }
-
-    fn reason(&self) -> String {
-        serde_json::to_string(self).expect("capture ambiguity always serializes")
-    }
-}
+mod captures;
+pub use captures::*;
 
 /// What the model must return. `target_css` is accepted as a legacy alias
 /// for `target` so replies shaped for the old web-only contract still parse.
@@ -140,29 +114,6 @@ pub struct ScreenReadings<'a> {
     pub first_step: bool,
 }
 
-/// Capture names use the same deliberately narrow grammar as rules-authored
-/// captures: `[a-z][a-z0-9_]*`.
-fn valid_capture_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-}
-
-fn normalized_words(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// Why a `previous_step_incomplete` report on a pixels-only screen is NOT
 /// believed, or `None` when the screen bears it out. A report has to quote
 /// something the previous step left behind, so it is refused when:
@@ -202,35 +153,6 @@ fn refused_report(readings: &ScreenReadings<'_>, evidence: &str) -> Option<Strin
 /// Refused reports the model gets to answer for, on top of the normal retry:
 /// a refusal must not use up the attempt a grounding correction needs.
 const REPORT_REFUSALS: usize = 2;
-
-fn mentioned_captures(intent: &str, captures: &[String]) -> Vec<String> {
-    let intent = format!(" {} ", normalized_words(intent));
-    captures
-        .iter()
-        .filter(|name| {
-            let name = normalized_words(name);
-            intent.contains(&format!(" {name} "))
-        })
-        .cloned()
-        .collect()
-}
-
-fn has_capture_pronoun(intent: &str) -> bool {
-    let words = format!(" {} ", normalized_words(intent));
-    [
-        " it ",
-        " that ",
-        " this ",
-        " them ",
-        " that value ",
-        " this value ",
-        " the value ",
-        " remembered value ",
-        " same value ",
-    ]
-    .iter()
-    .any(|phrase| words.contains(phrase))
-}
 
 #[derive(Debug)]
 enum GroundingError {
