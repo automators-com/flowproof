@@ -167,3 +167,9 @@ pub(super) fn user_prompt(ctx: &AuthorContext<'_>) -> String {
         scene = ctx.scene,
     )
 }
+
+// These tests live in `tests/unit/author/prompt.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/author/prompt.rs"]
+mod tests;

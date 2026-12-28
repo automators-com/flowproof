@@ -50,29 +50,11 @@ fn model_key_chords_are_split_before_they_reach_native_input() {
     }
 }
 
-#[test]
-fn the_blank_start_page_is_named_as_intentional() {
-    let ctx = |url| AuthorContext {
-        flow_name: "x",
-        app: "web",
-        url,
-        prior_steps: &[],
-        intent: "open https://a.example.test and sign in",
-        scene: "[]",
-        captures: &[],
-        today: None,
-        page_text: None,
-        readings: None,
-    };
-    assert!(user_prompt(&ctx(Some(crate::recorder::BLANK_START))).contains("blank page on purpose"));
-    assert!(!user_prompt(&ctx(Some("https://a.example.test/"))).contains("blank page on purpose"));
-}
-
 use super::*;
 
-struct Scripted {
-    replies: Vec<String>,
-    calls: usize,
+pub(super) struct Scripted {
+    pub(super) replies: Vec<String>,
+    pub(super) calls: usize,
 }
 
 impl ModelClient for Scripted {
@@ -155,7 +137,7 @@ fn natural_checkbox_and_negative_check_use_structured_actions() {
     ));
 }
 
-const SCENE: &str = r##"[
+pub(super) const SCENE: &str = r##"[
         {"target":"css:#name","css":"#name","tag":"input","label":"Your name"},
         {"target":"css:#greet","css":"#greet","tag":"button","text":"Greet"}
     ]"##;
@@ -203,7 +185,7 @@ const HUMAN_PRIMITIVE_SCENE: &str = r##"[
         }
     ]"##;
 
-fn ctx<'a>() -> AuthorContext<'a> {
+pub(super) fn ctx<'a>() -> AuthorContext<'a> {
     AuthorContext {
         today: None,
         page_text: None,
@@ -334,37 +316,6 @@ fn missing_data_reads_as_a_question_for_the_person() {
         correction.contains(r#"{"action":"data_not_supplied","fields":["First name"]}"#),
         "{correction}"
     );
-}
-
-#[test]
-fn prompt_contract_is_semantic_and_framework_grounded() {
-    assert!(SYSTEM_PROMPT.contains("Interpret the user's meaning"));
-    assert!(SYSTEM_PROMPT.contains("terse, conversational, indirect, or use synonyms"));
-    assert!(SYSTEM_PROMPT.contains("user never needs to provide selectors"));
-    assert!(SYSTEM_PROMPT.contains("Never invent a selector"));
-
-    for instruction in [
-        "Put Ada in the name field",
-        "The person's name should be Ada",
-        "Could you fill in Ada where this page asks who I am?",
-        "name = Ada please",
-    ] {
-        let prompt = user_prompt(&AuthorContext {
-            today: None,
-            page_text: None,
-            readings: None,
-            intent: instruction,
-            ..ctx()
-        });
-        assert!(
-            prompt.contains(&format!("Current step to perform: {instruction}")),
-            "the raw wording must reach the semantic model unchanged"
-        );
-        assert!(
-            prompt.contains("css:#name"),
-            "the live deterministic target inventory must accompany the intent"
-        );
-    }
 }
 
 /// The scene of a small form, shaped like the live web scene: what each
@@ -910,7 +861,7 @@ fn a_report_quoting_text_the_previous_step_brought_still_stands() {
     assert_eq!(client.calls, 1);
 }
 
-fn readings<'a>(before: &'a str, now: &'a str) -> ScreenReadings<'a> {
+pub(super) fn readings<'a>(before: &'a str, now: &'a str) -> ScreenReadings<'a> {
     ScreenReadings {
         before_previous: before,
         now,
@@ -994,19 +945,6 @@ fn refusals_do_not_use_up_the_retry() {
     .expect("two refusals and one grounding correction, then the step");
     assert_eq!(actions.len(), 1);
     assert_eq!(client.prompts.len(), 4);
-}
-
-/// On a pixels-only screen the model is told up front that a standing
-/// message is not the previous step's failure; elsewhere it is not.
-#[test]
-fn the_prompt_explains_standing_messages_on_vision_only() {
-    let line = "1/01 :Eingabe unvollständig";
-    assert!(user_prompt(&AuthorContext {
-        readings: Some(readings(line, line)),
-        ..ctx()
-    })
-    .contains("standing messages"));
-    assert!(!user_prompt(&ctx()).contains("standing messages"));
 }
 
 /// The narrowest reading that is still useful. Everything else is
@@ -1140,59 +1078,6 @@ fn a_length_rule_misread_as_a_value_rule_costs_one_question() {
     .expect("the value still records");
     assert!(matches!(&actions[0], ResolvedAction::TypeText { text, .. } if text == "25"));
     assert_eq!(client.calls, 2, "one question, then it yields");
-}
-
-#[test]
-fn prompt_contract_asks_for_the_whole_step() {
-    assert!(SYSTEM_PROMPT.contains("a unit of INTENT, not a single click"));
-    assert!(SYSTEM_PROMPT.contains("CARRY OUT THE WHOLE STEP"));
-    assert!(SYSTEM_PROMPT.contains("cover EVERY field it names"));
-    assert!(
-        SYSTEM_PROMPT.contains("`options`"),
-        "the model is told a dropdown's options are authoritative"
-    );
-    assert!(
-        SYSTEM_PROMPT.contains("`rule`") && SYSTEM_PROMPT.contains("`invalid`"),
-        "the model is told what the page states and what it has already refused"
-    );
-}
-
-/// A flow may pin the browser clock, so the model's own sense of now is
-/// not the application's. Without the date in front of it, an invented
-/// start date lands in the app's past, the form refuses it, and the
-/// wizard stops moving for a reason no element carries a mark for.
-#[test]
-fn the_prompt_carries_the_date_the_application_believes_it_is() {
-    let dated = user_prompt(&AuthorContext {
-        today: Some("2026-08-04"),
-        ..ctx()
-    });
-    assert!(
-        dated.contains("2026-08-04") && dated.contains("not to your own sense of now"),
-        "the authoring prompt states the application's own date: {dated}"
-    );
-    assert!(
-        !user_prompt(&ctx()).contains("Today, as the application sees it"),
-        "a driver that cannot tell contributes nothing rather than guessing"
-    );
-}
-
-/// The elements say what exists; only the words say why the page refused.
-#[test]
-fn the_prompt_carries_what_the_screen_reads() {
-    let spoken = user_prompt(&AuthorContext {
-        page_text: Some("Please, select a price option to send the quote."),
-        readings: None,
-        ..ctx()
-    });
-    assert!(
-        spoken.contains("Please, select a price option"),
-        "the page's own words reach the model: {spoken}"
-    );
-    assert!(
-        !user_prompt(&ctx()).contains("What the screen reads right now"),
-        "a page that said nothing adds nothing"
-    );
 }
 
 #[test]
@@ -1433,19 +1318,6 @@ fn surface_is_assert_only() {
     assert!(err
         .to_string()
         .contains("only a valid target for assert_text"));
-}
-
-#[test]
-fn prompt_lists_capture_names_without_values() {
-    let captures = vec!["order_number".into(), "customer_id".into()];
-    let prompt = user_prompt(&AuthorContext {
-        today: None,
-        page_text: None,
-        readings: None,
-        captures: &captures,
-        ..ctx()
-    });
-    assert!(prompt.contains(r#"Remembered captures in scope: ["order_number","customer_id"]"#));
 }
 
 #[test]
