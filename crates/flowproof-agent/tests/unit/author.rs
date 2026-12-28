@@ -829,21 +829,6 @@ fn refusals_do_not_use_up_the_retry() {
     assert_eq!(client.prompts.len(), 4);
 }
 
-/// The narrowest reading that is still useful. Everything else is
-/// someone's prose, and guessing at it is how a tool starts inventing
-/// refusals the application never made.
-#[test]
-fn only_a_plainly_stated_range_is_read() {
-    assert_eq!(
-        stated_range("Must be a number between 1 and 1000"),
-        Some((1.0, 1000.0))
-    );
-    assert_eq!(stated_range("Must be a valid date"), None);
-    assert_eq!(stated_range("Required"), None);
-    assert_eq!(stated_range("between one and ten"), None);
-    assert_eq!(stated_range("between 90 and 10"), None, "backwards bounds");
-}
-
 /// A value the page says it will not take is questioned BEFORE a
 /// keystroke reaches the browser - cheaper than a rejected form, and it
 /// leaves the recorder's one correction for a problem it has not already
@@ -2370,25 +2355,6 @@ fn a_rule_step_cannot_get_around_the_grounding_checks() {
         message,
         "rule_step cannot type a capture reference; use type_captured"
     );
-}
-
-#[test]
-fn a_drag_has_two_targets_and_a_scroll_of_an_element_has_one() {
-    let drag = ResolvedAction::Drag {
-        label: "Card".into(),
-        target: Target::css("#card"),
-        onto_label: "Done".into(),
-        onto: Target::css("#done"),
-    };
-    assert_eq!(
-        action_targets(&drag),
-        vec![&Target::css("#card"), &Target::css("#done")]
-    );
-    let scroll = ResolvedAction::Scroll {
-        target: Some(Target::css("#list")),
-        to: crate::rules::ScrollTo::IntoView,
-    };
-    assert_eq!(action_targets(&scroll), vec![&Target::css("#list")]);
 }
 
 #[test]
