@@ -283,3 +283,9 @@ pub fn side_effects_of(trace_path: &Path) -> Option<(Vec<SideEffect>, Vec<String
     let trace: AgentTrace = serde_json::from_str(&raw).ok()?;
     trace.side_effects.map(|lane| (lane.effects, lane.faults))
 }
+
+// These tests live in `tests/unit/agent_flow/side_effects.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/agent_flow/side_effects.rs"]
+mod tests;
