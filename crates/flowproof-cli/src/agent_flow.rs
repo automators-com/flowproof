@@ -33,6 +33,9 @@ use flowproof_trace::side_effect::{SideEffect, KIND_FS_WRITE, KIND_HTTP_REQUEST}
 use flowproof_trace::substitution::Mocks;
 use flowproof_trace::toolcalls::{self, ToolCallExpectation};
 
+mod trace;
+use trace::*;
+
 /// How long to wait for a stand-in's out file after the agent exits. The
 /// agent closing its side prompts the stand-in to write and exit, but the
 /// stand-in is a grandchild that may flush a beat later, so the read polls
@@ -71,85 +74,6 @@ const UPSTREAM_KEY_VARS: [&str; 3] = ["FLOWPROOF_AGENT_KEY", "ANTHROPIC_API_KEY"
 /// The env var the prompt is delivered through. A documented handle, so an
 /// agent reads its task the same way it reads its model URL.
 const PROMPT_VAR: &str = "FLOWPROOF_PROMPT";
-
-/// The on-disk shape of an `app: agent` trace: a self-contained JSON
-/// document. A new app kind gets a new trace shape rather than bending the
-/// step-log format; old readers never open an agent trace.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct AgentTrace {
-    /// Always `"agent"`, so a reader can tell this file apart.
-    app: String,
-    /// The effective mocks, snapshotted so replay does not change behavior
-    /// when the spec's mock is edited without re-recording - the same
-    /// "rules travel in the trace" rule browser network mocks follow.
-    #[serde(default)]
-    mocks: BTreeMap<String, serde_json::Value>,
-    cassette: Cassette,
-    /// The recorded MCP lanes, one per stdio server. ADDITIVE and skipped
-    /// when empty, so a v1/v2 trace and any mcp-less agent flow serialize
-    /// byte-identical (no `mcp` key), and an old trace still deserializes
-    /// (the field defaults to empty).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    mcp: BTreeMap<String, McpServerTrace>,
-    /// The egress audit lane, written at record when containment is engaged.
-    /// ADDITIVE and OMITTED entirely when there is nothing to say, so a flow
-    /// that never uses the feature serializes BYTE-IDENTICAL to today. The
-    /// allow-list is stored as UNRESOLVED `${VAR}` text (an audit record, not
-    /// authority: enforcement always uses the CURRENT spec's set).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    egress: Option<EgressTrace>,
-    /// The side-effect audit lane, written at record when the run was
-    /// observed. ADDITIVE and OMITTED when the mechanism never ran, so an
-    /// unsupervised flow serializes BYTE-IDENTICAL to today; absence means
-    /// "no observation mechanism", never "nothing happened".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    side_effects: Option<SideEffectsTrace>,
-}
-
-/// The trace's egress lane: the containment tier the recording ran under, the
-/// declared allow-list (unresolved text), and the denied attempts observed.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-struct EgressTrace {
-    /// The containment tier line, e.g. `enforced (linux seccomp)`.
-    containment: String,
-    /// The spec's `allow_egress` entries, UNRESOLVED - an audit record of the
-    /// policy in force, never resolved (which would leak the destination).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    allowed: Vec<String>,
-    /// Undeclared destinations the agent attempted and containment denied.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    blocked: Vec<EgressEvent>,
-}
-
-/// The trace's side-effect lane. The tag speaks OBSERVATION vocabulary
-/// (`observed`, never `enforced`) - nothing here was prevented. `faults`
-/// is kept beside `effects` because an empty effects list under a blind
-/// supervisor is silence, not evidence, and the lane must not launder one
-/// into the other.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-struct SideEffectsTrace {
-    /// The observation tag, e.g. `observed (linux seccomp)`.
-    observation: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    effects: Vec<SideEffect>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    faults: Vec<String>,
-}
-
-/// One MCP server's recorded lane: its mocks, snapshotted (travel-in-trace,
-/// like `AgentTrace.mocks`), and the JSON-RPC calls captured in order.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-struct McpServerTrace {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    mocks: BTreeMap<String, serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    calls: Vec<McpCall>,
-    /// Server-initiated notifications captured on this lane, re-emitted at
-    /// replay. ADDITIVE and skipped when empty, so a v3.1/v3.2 lane with no
-    /// `events` key deserializes (empty) and re-serializes byte-identical.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    events: Vec<McpServerEvent>,
-}
 
 /// The MCP boundary set up for one phase, across both transports.
 ///
