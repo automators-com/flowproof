@@ -135,12 +135,13 @@ flowchart LR
     sut -- "tool calls" --> mcp["mcp_stdio.rs<br/>mcp_http.rs<br/>stand-in tools"]
     runner["agent_runner.rs<br/>starts the agent"] --> sut
     box["egress_*.rs<br/>blocks undeclared<br/>network use"] -.- sut
-    flow["flowproof-cli<br/>agent_flow.rs"] --> runner
+    flow["flowproof-cli<br/>agent_flow.rs<br/>agent_flow/"] --> runner
     proxy --> cas["cassette<br/>(flowproof-trace)"]
 ```
 
-`agent_flow.rs` is the only file that sees both the spec and the proxy, so
-it is where an agent flow's record and run are tied together.
+`agent_flow.rs` and the files under `agent_flow/` are the only ones that see
+both the spec and the proxy, so they are where an agent flow's record and run
+are tied together.
 
 ## Where to look
 
