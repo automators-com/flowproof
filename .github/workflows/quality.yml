@@ -48,6 +48,15 @@ jobs:
           tool: cargo-llvm-cov
       - name: unit and integration tests, with coverage
         run: cargo llvm-cov --no-report --workspace --all-features
+      # The seccomp suites skip themselves unless RUN_EGRESS_E2E is set, so
+      # without this step the contained agent runs (egress allow-list,
+      # side-effect observation) read as untested. They need no browser, so
+      # they run on every measurement. A test that fails does not stop the
+      # measurement: ci.yml is what gates on them.
+      - name: seccomp suites, with coverage
+        env:
+          RUN_EGRESS_E2E: "1"
+        run: cargo llvm-cov --no-report -p flowproof-cli --all-features --ignore-run-fail --test egress_e2e --test falsifiability_side_effect -- --test-threads=1
       # The browser E2E tests skip themselves unless FLOWPROOF_E2E is set, so
       # without this step the commands they drive (`record`, `run`) read as
       # less tested than they are. Only the test files that read the variable
