@@ -1,0 +1,1 @@
+No user-visible change: more tests for `flowproof-adapters/src/vision.rs`, covering the driver paths no test reached, its two environment variables and the OCR engine it picks for itself. Leave this line out of the changelog.
