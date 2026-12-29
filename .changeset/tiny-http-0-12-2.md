@@ -1,0 +1,1 @@
+No user-visible change: `tiny_http`, used only by the tests' local HTTP servers, moves from 0.12.0 to 0.12.2 in `Cargo.lock` to clear RUSTSEC-2026-0729 and RUSTSEC-2026-0730. It is not part of the shipped binary. Leave this line out of the changelog.
