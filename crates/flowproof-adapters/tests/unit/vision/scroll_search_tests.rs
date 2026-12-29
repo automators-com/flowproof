@@ -379,3 +379,19 @@ fn scroll_steps_reach_the_edges_and_into_view() {
         .expect_err("pixels have no offset to scroll to");
     assert!(err.to_string().contains("cannot scroll"), "{err}");
 }
+
+/// A box that was checked, is flipped away by the click, and does not come
+/// back on the second: the step fails and does not claim a state it never
+/// saw.
+#[test]
+fn a_box_that_does_not_come_back_on_the_second_click_is_an_error() {
+    let mut d = checkbox_frames(&[true, false, false]);
+    let err = d
+        .set_checked(&anchor("Checkbox one"), true)
+        .expect_err("still unchecked");
+    assert!(
+        err.to_string().contains("did not return to checked"),
+        "{err}"
+    );
+    assert_eq!(d.screen.clicks.len(), 2);
+}

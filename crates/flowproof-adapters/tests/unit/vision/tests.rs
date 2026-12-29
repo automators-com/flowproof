@@ -824,3 +824,407 @@ fn clear_selects_all_then_deletes() {
         ]
     );
 }
+
+/// A screen that only captures, clicks and types: every optional answer is
+/// the trait's own.
+struct BareScreen;
+
+impl VisionScreen for BareScreen {
+    fn attach(&mut self, _window: &str, _timeout: Duration) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    fn frame(&mut self) -> Result<RgbaImage, DriverError> {
+        Ok(blank_frame())
+    }
+
+    fn click(&mut self, _x: i32, _y: i32) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    fn double_click(&mut self, _x: i32, _y: i32) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    fn right_click(&mut self, _x: i32, _y: i32) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    fn type_text(&mut self, _text: &str) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    fn press_key(&mut self, _key: &str, _modifiers: &[KeyMod]) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    fn scroll(&mut self, _notches: i32) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    fn window_origin(&mut self) -> Result<(i32, i32), DriverError> {
+        Ok((0, 0))
+    }
+
+    fn screen_size(&mut self) -> Result<(u32, u32), DriverError> {
+        Ok((400, 200))
+    }
+}
+
+/// A screen that says nothing about what covers it is taken to reach every
+/// point, and one that cannot move the pointer says so when a step hovers
+/// or drags.
+#[test]
+fn a_screen_with_only_the_basics_reaches_every_point_and_refuses_hover_and_drag() {
+    let mut d = VisionAppDriver::with_parts(BareScreen, FakeOcr::with_lines(login_lines()));
+    assert!(d.screen.reaches(5, 5).expect("answers"));
+    d.invoke(&anchor("Sign in")).expect("clicks");
+    let hover = d.hover(&anchor("Sign in")).expect_err("no pointer");
+    assert!(
+        hover.to_string().contains("cannot move the pointer"),
+        "{hover}"
+    );
+    let drag = d
+        .drag(&anchor("Sign in"), &anchor("Password"))
+        .expect_err("no drag");
+    assert!(drag.to_string().contains("cannot drag"), "{drag}");
+}
+
+/// The dashes and the division sign fold to the characters a keyboard has,
+/// like the other look-alikes.
+#[test]
+fn dashes_and_the_division_sign_fold_to_their_keyboard_characters() {
+    assert_eq!(look_alike("7 − 2 – 4 — 0 ÷ 5"), "7 - 2 - 4 - 0 / 5");
+}
+
+/// What a screen reader calls each calculator key: the name the
+/// accessibility tree gives a key whose face OCR cannot read.
+#[test]
+fn every_calculator_key_has_the_name_the_tree_gives_it() {
+    for (glyph, name) in [
+        ("4", "four"),
+        ("6", "six"),
+        (" 7 ", "seven"),
+        ("8", "eight"),
+        ("9", "nine"),
+        ("+", "plus"),
+        ("-", "minus"),
+        ("\u{2212}", "minus"),
+        ("\u{2013}", "minus"),
+        ("/", "divide by"),
+        ("\u{f7}", "divide by"),
+        (".", "decimal separator"),
+        (",", "decimal separator"),
+        ("%", "percent"),
+        ("\u{b1}", "positive negative"),
+        ("+/-", "positive negative"),
+        ("C", "clear"),
+        ("CE", "clear entry"),
+        ("\u{232b}", "backspace"),
+    ] {
+        assert_eq!(spoken_key_name(glyph), Some(name), "{glyph:?}");
+    }
+    assert_eq!(spoken_key_name("Sign in"), None);
+}
+
+/// Two captures are the same screen when all but a few pixels agree, and
+/// never when their sizes differ.
+#[test]
+fn frames_differing_by_a_few_pixels_are_the_same_screen() {
+    let black = image::Rgba([0, 0, 0, 255]);
+    let a = blank_frame();
+    assert!(nearly_same(&a, &a.clone()));
+    let mut few = a.clone();
+    for x in 0..64 {
+        few.put_pixel(x, 0, black);
+    }
+    assert!(nearly_same(&a, &few), "64 pixels of a 400x200 frame");
+    let mut many = a.clone();
+    for x in 0..65 {
+        many.put_pixel(x, 0, black);
+    }
+    assert!(!nearly_same(&a, &many), "one pixel more");
+    let other = RgbaImage::from_pixel(300, 200, image::Rgba([255, 255, 255, 255]));
+    assert!(!nearly_same(&a, &other));
+    assert!(!only_caret_differs(&a, &other));
+}
+
+/// A frame with one icon drawn on it: two strokes no OCR reads.
+fn icon_frame() -> RgbaImage {
+    let mut frame = blank_frame();
+    for i in 0..16 {
+        for t in 0..3 {
+            frame.put_pixel(300 + i, 80 + i.min(13) + t, image::Rgba([20, 20, 20, 255]));
+            frame.put_pixel(300 + t, 80 + i, image::Rgba([20, 20, 20, 255]));
+        }
+    }
+    frame
+}
+
+/// What the grounding benchmark scores: every line, every word of a line
+/// with more than one, every control the tree names and every icon, each
+/// with the point a click on it would land - and nothing touched.
+#[test]
+fn targets_lists_lines_words_controls_and_icons_with_their_click_points() {
+    let mut lines = login_lines();
+    lines.push(OcrLine::new("   ", (200, 20, 30, 16)));
+    let mut screen = FakeScreen::with_frames(vec![icon_frame()]);
+    screen.controls = vec![control("Equals", (300, 150, 60, 40))];
+    let mut d = VisionAppDriver::with_parts(screen, FakeOcr::with_lines(lines));
+    let targets = d.targets().expect("reads");
+    let at = |text: &str| targets.iter().find(|t| t.text == text).map(|t| t.point);
+    assert_eq!(at("User name"), Some((65, 28)));
+    assert_eq!(at("Password"), Some((60, 68)));
+    assert!(at("User").is_some() && at("name").is_some(), "each word");
+    assert_eq!(at("Equals"), Some((330, 170)));
+    assert!(
+        targets.iter().any(|t| t.text.starts_with(ICON_PREFIX)),
+        "the icon, by its pixels"
+    );
+    assert!(targets.iter().all(|t| !t.text.is_empty()), "no blank line");
+    assert!(d.screen.clicks.is_empty());
+}
+
+/// Where a click would land, asked without clicking or scrolling.
+#[test]
+fn locate_point_says_where_a_click_would_land_and_touches_nothing() {
+    let mut d = driver();
+    assert_eq!(
+        d.locate_point("Sign in", 1, "inside").expect("looks"),
+        Some((55, 110))
+    );
+    assert_eq!(
+        d.locate_point("User name", 1, "right_of").expect("looks"),
+        Some((126, 28)),
+        "beside the label, as typing would click"
+    );
+    let second = d
+        .locate_point("Sign in", 2, "inside")
+        .expect("looks")
+        .expect("the same words inside the SSO line");
+    assert!((140..156).contains(&second.1), "{second:?}");
+    assert_eq!(d.locate_point("Nowhere", 1, "inside").expect("looks"), None);
+    assert_eq!(d.window_origin().expect("origin"), (0, 0));
+    assert!(d.screen.clicks.is_empty() && d.screen.scrolls.is_empty());
+}
+
+/// A button the tree names `Update now` is what a step means by `Update`;
+/// `Updates` is another word.
+#[test]
+fn a_control_is_found_by_the_words_its_name_begins_with() {
+    let mut d = driver();
+    d.screen.controls = vec![
+        control("Updates", (300, 10, 60, 30)),
+        control("Update now", (300, 150, 60, 40)),
+    ];
+    d.invoke(&anchor("Update")).expect("found by how it begins");
+    assert_eq!(d.screen.clicks, vec![(330, 170)]);
+}
+
+/// A key only the tree can name is not clicked through whatever covers
+/// it, and the refusal says why a symbol is hard to find.
+#[test]
+fn a_key_only_the_tree_names_is_not_clicked_while_something_covers_it() {
+    let mut d = driver();
+    d.screen.controls = vec![control("Equals", (300, 150, 60, 40))];
+    d.screen.covered = vec![(300, 150, 60, 40)];
+    let err = d.invoke(&anchor("=")).expect_err("covered");
+    assert!(err.to_string().contains("shows only a symbol"), "{err}");
+    assert!(d.screen.clicks.is_empty());
+}
+
+/// Calculator's `=` is two bars no OCR reads and, over Citrix, no tree
+/// names: it is found by its shape.
+#[test]
+fn an_operator_key_drawn_only_as_strokes_is_found_by_its_shape() {
+    let mut frame = blank_frame();
+    for x in 300..316 {
+        for y in [150, 151, 156, 157] {
+            frame.put_pixel(x, y, image::Rgba([20, 20, 20, 255]));
+        }
+    }
+    let mut d = VisionAppDriver::with_parts(
+        FakeScreen::with_frames(vec![frame]),
+        FakeOcr::with_lines(login_lines()),
+    );
+    d.invoke(&anchor("=")).expect("found by its two bars");
+    let (x, y) = d.screen.clicks[0];
+    assert!(
+        (300..316).contains(&x) && (150..158).contains(&y),
+        "{x},{y}"
+    );
+}
+
+/// The last rung of matching: no whole line and no whole words, but a
+/// line that starts with the anchor. An anchor of nothing matches nothing.
+#[test]
+fn the_start_of_a_line_finds_it_when_no_whole_line_or_word_does() {
+    let mut d = driver();
+    d.invoke(&anchor("Sign in wi"))
+        .expect("by how the line starts");
+    assert_eq!(d.screen.clicks, vec![(95, 148)]);
+    type Driver = VisionAppDriver<FakeScreen, FakeOcr>;
+    assert!(Driver::exact_words(&login_lines(), "  ").is_empty());
+    assert!(Driver::resolve_in(&login_lines(), &anchor("  ")).is_none());
+}
+
+#[test]
+fn scrolling_inside_an_element_is_refused_in_words() {
+    let mut d = driver();
+    let err = d
+        .scroll(Some(&anchor("Sign in")), ScrollTo::Top)
+        .expect_err("pixels give no scroll container");
+    assert!(err.to_string().contains("inside an element"), "{err}");
+    assert!(d.screen.scrolls.is_empty());
+}
+
+/// The recorder asks whether a field sits under its label. Not when the
+/// step already says where it is, not when the label is not on screen, and
+/// not when a box is drawn beside the label.
+#[test]
+fn a_field_is_not_reported_below_its_label_when_it_is_elsewhere_or_unknown() {
+    let mut d = driver();
+    let placed = anchor("User name").with_relation(Some("below".into()));
+    assert!(!d.field_below_label(&placed).expect("asks"));
+    assert!(!d.field_below_label(&anchor("Nowhere")).expect("asks"));
+
+    let mut frame = blank_frame();
+    let grey = image::Rgba([140, 140, 140, 255]);
+    let (x0, y0, w, h) = (220u32, 14u32, 160u32, 28u32);
+    for x in x0..x0 + w {
+        frame.put_pixel(x, y0, grey);
+        frame.put_pixel(x, y0 + h - 1, grey);
+    }
+    for y in y0..y0 + h {
+        frame.put_pixel(x0, y, grey);
+        frame.put_pixel(x0 + w - 1, y, grey);
+    }
+    let mut d = VisionAppDriver::with_parts(
+        FakeScreen::with_frames(vec![frame]),
+        FakeOcr::with_lines(login_lines()),
+    );
+    assert!(
+        !d.field_below_label(&anchor("User name")).expect("asks"),
+        "its box is drawn beside it"
+    );
+}
+
+/// A letter or digit is a key with a name and goes out as a key press; a
+/// symbol has none and goes out as the keystroke that types it.
+#[test]
+fn a_letter_is_pressed_as_a_key_and_a_symbol_is_typed() {
+    let mut d = driver();
+    d.press_key("a", &[]).expect("presses");
+    d.press_key("*", &[]).expect("types");
+    assert_eq!(d.screen.keys, vec![("a".to_string(), vec![])]);
+    assert_eq!(d.screen.typed, vec!["*".to_string()]);
+}
+
+/// The read-back answers for the value last typed, and for no other.
+#[test]
+fn the_read_back_does_not_vouch_for_a_value_that_was_not_the_one_typed() {
+    let mut d = driver();
+    d.type_focused("Quokka77").expect("types");
+    assert_eq!(d.typed_value_arrived("Zebra42").expect("reads"), None);
+}
+
+/// A dense screen is offered in part: a hundred lines of text, then the
+/// tree's controls up to a hundred and fifty entries in all.
+#[test]
+fn a_crowded_screen_offers_a_bounded_scene() {
+    let lines: Vec<OcrLine> = (0..120)
+        .map(|i| OcrLine::new(format!("Row {i}"), (20, 60 + i, 60, 16)))
+        .collect();
+    let mut screen = FakeScreen::with_frames(vec![blank_frame()]);
+    screen.controls = (0..80)
+        .map(|i| control(&format!("Key {i}"), (300, 150, 60, 40)))
+        .collect();
+    let mut d = VisionAppDriver::with_parts(screen, FakeOcr::with_lines(lines));
+    let scene = d.scene().expect("scene").expect("some");
+    let entries: Vec<serde_json::Value> = serde_json::from_str(&scene).expect("json");
+    let from_tree = entries
+        .iter()
+        .filter(|e| e["source"] == "accessibility")
+        .count();
+    assert_eq!(entries.len(), 150);
+    assert_eq!(from_tree, 50);
+}
+
+/// An icon inside a control the tree names is that control: it is offered
+/// once, by the name a person can read.
+#[test]
+fn an_icon_inside_a_control_the_tree_names_is_offered_by_that_name_only() {
+    let mut screen = FakeScreen::with_frames(vec![icon_frame()]);
+    screen.controls = vec![control("Settings", (290, 70, 40, 40))];
+    let mut d = VisionAppDriver::with_parts(screen, FakeOcr::with_lines(login_lines()));
+    let scene = d.scene().expect("scene").expect("some");
+    let entries: Vec<serde_json::Value> = serde_json::from_str(&scene).expect("json");
+    assert!(entries.iter().all(|e| e["kind"] != "icon"), "{scene}");
+    assert!(entries.iter().any(|e| e["target"] == "text:Settings"));
+}
+
+/// OCR as a text detector behaves on a screen of small text: the whole
+/// screen read one way, a piece of it read on its own another, and a
+/// closer look at the whole screen reading nothing more.
+struct RegionOcr {
+    screen: Vec<OcrLine>,
+    region: Vec<OcrLine>,
+}
+
+impl OcrEngine for RegionOcr {
+    fn recognize(&mut self, frame: &RgbaImage) -> Result<Vec<OcrLine>, DriverError> {
+        Ok(if frame.dimensions() == (400, 200) {
+            self.screen.clone()
+        } else {
+            self.region.clone()
+        })
+    }
+
+    fn recognize_closer(
+        &mut self,
+        _frame: &RgbaImage,
+        _scale: u32,
+    ) -> Result<Vec<OcrLine>, DriverError> {
+        Ok(Vec::new())
+    }
+}
+
+/// A terminal's small text, with a label the screen-wide reading dropped.
+fn small_text_driver(frame: RgbaImage) -> VisionAppDriver<FakeScreen, RegionOcr> {
+    VisionAppDriver::with_parts(
+        FakeScreen::with_frames(vec![frame]),
+        RegionOcr {
+            screen: vec![OcrLine::new("Name", (20, 20, 40, 8))],
+            region: vec![OcrLine::new("Kenn", (624, 36, 120, 24))],
+        },
+    )
+}
+
+/// A short word a text detector drops from a whole screen of small text
+/// is read when its line is given to the detector on its own.
+#[test]
+fn small_text_the_screen_reading_dropped_is_found_reading_line_by_line() {
+    let mut d = small_text_driver(blank_frame());
+    assert!(!d.element_exists(&anchor("Absent")).expect("looks"));
+    d.invoke(&anchor("Kenn")).expect("found on its own line");
+    assert_eq!(d.screen.clicks.len(), 1);
+    let (_, y) = d.screen.clicks[0];
+    assert!((12..36).contains(&y), "on the line of small text: {y}");
+    assert!(d.screen.scrolls.is_empty(), "no search: it is on screen");
+}
+
+/// Ink on a line of small text that no reading covers is read on its own
+/// first.
+#[test]
+fn ink_no_reading_covered_on_a_line_of_small_text_is_read_on_its_own() {
+    let mut frame = blank_frame();
+    for x in 300..330 {
+        for y in 20..28 {
+            frame.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+        }
+    }
+    let mut d = small_text_driver(frame);
+    d.invoke(&anchor("Kenn")).expect("found in the unread ink");
+    assert_eq!(d.screen.clicks.len(), 1);
+    assert!(d.screen.scrolls.is_empty(), "no search: it is on screen");
+}
