@@ -161,9 +161,9 @@ no checkpoint and so no history. The note cannot widen what repair may do:
 with a model, the prompt lists the names of the business values supplied for
 the flow: the keys of the values file (`<flow>.values.yaml` or `--vars`) and
 of each `--var` (`DataPolicy` and `data_rule` in
-`crates/flowproof-agent/src/author.rs`). The names are sent to the configured
-model backend so the model can type a reference to a supplied value instead
-of making one up. The values are not sent: the model writes `${NAME}`, and
+`crates/flowproof-agent/src/author/data_policy.rs`). The names are sent to the
+configured model backend so the model can type a reference to a supplied
+value instead of making one up. The values are not sent: the model writes `${NAME}`, and
 the value is resolved at the moment of typing, as for any reference. Names
 set by `flowproof config` or a suite's `env:` are not in the list. A name is
 free text the flow's author chose, so one that itself gives something away
