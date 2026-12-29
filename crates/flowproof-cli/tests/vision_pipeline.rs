@@ -10,6 +10,8 @@
 
 use ab_glyph::{FontRef, PxScale};
 use flowproof_adapters::vision::fake::FakeScreen;
+#[cfg(not(windows))]
+use flowproof_adapters::vision::{AutoOcr, OcrEngine};
 use flowproof_adapters::vision::{OcrsEngine, VisionAppDriver};
 use flowproof_agent::FlowSpec;
 use flowproof_driver::PixelRect;
@@ -240,5 +242,45 @@ fn every_digit_in_a_grid_resolves_to_its_own_cell() {
                 "digits {digit} and {other} share the box {rect:?}"
             );
         }
+    }
+}
+
+/// Off Windows the engine vision picks for itself is ocrs alone. It reads
+/// a screen at its own size, enlarged for a closer look, and enlarged for
+/// small text - and every box it reports is back in the screen's own
+/// coordinates, whatever size the engine read at.
+#[cfg(not(windows))]
+#[test]
+fn the_engine_vision_picks_reads_a_screen_at_every_scale() {
+    if std::env::var("FLOWPROOF_E2E").as_deref() != Ok("1") {
+        eprintln!("skipping vision engine test: set FLOWPROOF_E2E=1 to run it");
+        return;
+    }
+    let Some(bytes) = font_bytes() else {
+        eprintln!("skipping vision engine test: no system TTF font found to render screens");
+        return;
+    };
+    let font = FontRef::try_from_slice(&bytes).expect("font parses");
+    let frame = render(&font, &[("Order Type", 40, 60), ("Submit", 40, 180)]);
+
+    let mut ocr = AutoOcr::new().expect("OCR models load (downloaded on first use)");
+    assert_eq!(ocr.name(), "ocrs");
+    let readings = [
+        ("at screen size", ocr.recognize(&frame)),
+        ("closer", ocr.recognize_closer(&frame, 2)),
+        ("as small text", ocr.recognize_small_text(&frame, 2)),
+    ];
+    for (how, lines) in readings {
+        let lines = lines.unwrap_or_else(|e| panic!("reading {how}: {e}"));
+        let submit = lines
+            .iter()
+            .find(|l| l.text.contains("Submit"))
+            .unwrap_or_else(|| panic!("Submit not read {how}"));
+        let (x, y, w, h) = submit.rect;
+        assert!(
+            (20..80).contains(&x) && (160..220).contains(&y) && w < 320 && h < 80,
+            "read {how}, Submit is at {:?}: not the screen's own coordinates",
+            submit.rect
+        );
     }
 }
