@@ -369,3 +369,9 @@ pub fn author_step<C: ModelClient>(
     }
     Ok(actions.remove(0))
 }
+
+// These tests live in `tests/unit/author/steps.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/author/steps.rs"]
+mod tests;

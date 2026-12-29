@@ -74,8 +74,8 @@ pub struct ScreenReadings<'a> {
     pub first_step: bool,
 }
 
-// These tests live in `tests/unit/author.rs`. They are still this module's child,
-// so they reach its private items through `super`.
+// `tests/unit/author.rs` holds the helpers the unit tests share; the tests
+// themselves sit beside each file under `author/`.
 #[cfg(test)]
 #[path = "../tests/unit/author.rs"]
 mod tests;

@@ -169,3 +169,9 @@ pub(crate) fn action_targets(action: &ResolvedAction) -> Vec<&Target> {
         | ResolvedAction::CaptureDownload { .. } => vec![],
     }
 }
+
+// These tests live in `tests/unit/author/scene.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/author/scene.rs"]
+mod tests;

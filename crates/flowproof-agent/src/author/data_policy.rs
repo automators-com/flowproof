@@ -221,3 +221,9 @@ pub(super) fn refused_text(
         field: field.to_string(),
     })
 }
+
+// These tests live in `tests/unit/author/data_policy.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/author/data_policy.rs"]
+mod tests;

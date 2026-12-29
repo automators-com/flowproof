@@ -170,3 +170,9 @@ pub fn author_remainder<C: ModelClient>(
         reason: last_error,
     })
 }
+
+// These tests live in `tests/unit/author/remainder.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/author/remainder.rs"]
+mod tests;
