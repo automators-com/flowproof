@@ -42,23 +42,6 @@ pub(super) fn control(name: &str, rect: PixelRect) -> AccessibleControl {
 }
 
 #[test]
-fn two_engines_reading_one_line_count_it_once_and_differing_readings_both_stay() {
-    let merged = merge_readings(
-        vec![
-            OcrLine::new("Total", (10, 10, 50, 16)),
-            OcrLine::new("Sta ndard", (10, 40, 80, 16)),
-        ],
-        vec![
-            OcrLine::new("total:", (11, 11, 52, 15)),
-            OcrLine::new("Standard", (10, 40, 80, 16)),
-            OcrLine::new("7", (200, 200, 10, 16)),
-        ],
-    );
-    let texts: Vec<&str> = merged.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(texts, vec!["Total", "Sta ndard", "Standard", "7"]);
-}
-
-#[test]
 fn a_line_splits_where_its_words_stand_controls_apart() {
     // A keypad row: four 17px glyphs about 80px apart.
     let keypad = [

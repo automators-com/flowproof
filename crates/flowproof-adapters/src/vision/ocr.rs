@@ -167,3 +167,9 @@ pub(super) fn merge_readings(first: Vec<OcrLine>, second: Vec<OcrLine>) -> Vec<O
     }
     merged
 }
+
+// These tests live in `tests/unit/vision/ocr.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/vision/ocr.rs"]
+mod tests;

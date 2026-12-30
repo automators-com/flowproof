@@ -151,20 +151,3 @@ fn ordinals_run_in_reading_order() {
     assert_eq!(nth(2), (60, 10, 30, 20), "top row, right");
     assert_eq!(nth(3), (10, 60, 30, 20), "second row");
 }
-
-/// `OcrLine::new` estimates word boxes for engines that cannot report
-/// them: each word inside the line's box, in order, non-overlapping.
-#[test]
-fn estimated_word_boxes_stay_inside_the_line() {
-    let line = OcrLine::new("one two three", (100, 50, 260, 20));
-    let texts: Vec<&str> = line.words.iter().map(|w| w.text.as_str()).collect();
-    assert_eq!(texts, ["one", "two", "three"]);
-    for word in &line.words {
-        let (x, y, w, h) = word.rect;
-        assert!(x >= 100 && x + w as i32 <= 100 + 260, "{word:?}");
-        assert_eq!((y, h), (50, 20));
-    }
-    for pair in line.words.windows(2) {
-        assert!(pair[0].rect.0 < pair[1].rect.0, "left to right");
-    }
-}
