@@ -401,3 +401,9 @@ impl OcrsEngine {
 #[cfg(test)]
 #[path = "../../tests/unit/vision/ocrs_engine.rs"]
 mod tests;
+
+// These tests live in `tests/unit/vision/model_source_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/vision/model_source_tests.rs"]
+mod model_source_tests;

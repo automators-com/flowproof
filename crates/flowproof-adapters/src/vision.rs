@@ -290,12 +290,6 @@ impl VisionAppDriver<native::NativeScreen, AutoOcr> {
 /// the REAL `OcrsEngine` for end-to-end OCR coverage).
 pub mod fake;
 
-// These tests live in `tests/unit/vision/model_source_tests.rs`. They are still this module's child,
-// so they reach its private items through `super`.
-#[cfg(test)]
-#[path = "../tests/unit/vision/model_source_tests.rs"]
-mod model_source_tests;
-
 // `tests/unit/vision/tests.rs` holds the helpers the unit tests share and the tests of
 // this file's own functions; the other tests sit beside each file under `vision/`.
 #[cfg(test)]
