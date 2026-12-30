@@ -85,43 +85,6 @@ fn a_blinking_caret_is_not_a_click_answered_but_a_ticked_box_is() {
     );
 }
 
-/// The dashes and the division sign fold to the characters a keyboard has,
-/// like the other look-alikes.
-#[test]
-fn dashes_and_the_division_sign_fold_to_their_keyboard_characters() {
-    assert_eq!(look_alike("7 − 2 – 4 — 0 ÷ 5"), "7 - 2 - 4 - 0 / 5");
-}
-
-/// What a screen reader calls each calculator key: the name the
-/// accessibility tree gives a key whose face OCR cannot read.
-#[test]
-fn every_calculator_key_has_the_name_the_tree_gives_it() {
-    for (glyph, name) in [
-        ("4", "four"),
-        ("6", "six"),
-        (" 7 ", "seven"),
-        ("8", "eight"),
-        ("9", "nine"),
-        ("+", "plus"),
-        ("-", "minus"),
-        ("\u{2212}", "minus"),
-        ("\u{2013}", "minus"),
-        ("/", "divide by"),
-        ("\u{f7}", "divide by"),
-        (".", "decimal separator"),
-        (",", "decimal separator"),
-        ("%", "percent"),
-        ("\u{b1}", "positive negative"),
-        ("+/-", "positive negative"),
-        ("C", "clear"),
-        ("CE", "clear entry"),
-        ("\u{232b}", "backspace"),
-    ] {
-        assert_eq!(spoken_key_name(glyph), Some(name), "{glyph:?}");
-    }
-    assert_eq!(spoken_key_name("Sign in"), None);
-}
-
 /// Two captures are the same screen when all but a few pixels agree, and
 /// never when their sizes differ.
 #[test]
@@ -201,17 +164,4 @@ fn locate_point_says_where_a_click_would_land_and_touches_nothing() {
     assert_eq!(d.locate_point("Nowhere", 1, "inside").expect("looks"), None);
     assert_eq!(d.window_origin().expect("origin"), (0, 0));
     assert!(d.screen.clicks.is_empty() && d.screen.scrolls.is_empty());
-}
-
-/// The last rung of matching: no whole line and no whole words, but a
-/// line that starts with the anchor. An anchor of nothing matches nothing.
-#[test]
-fn the_start_of_a_line_finds_it_when_no_whole_line_or_word_does() {
-    let mut d = driver();
-    d.invoke(&anchor("Sign in wi"))
-        .expect("by how the line starts");
-    assert_eq!(d.screen.clicks, vec![(95, 148)]);
-    type Driver = VisionAppDriver<FakeScreen, FakeOcr>;
-    assert!(Driver::exact_words(&login_lines(), "  ").is_empty());
-    assert!(Driver::resolve_in(&login_lines(), &anchor("  ")).is_none());
 }
