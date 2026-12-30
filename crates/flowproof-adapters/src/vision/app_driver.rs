@@ -426,3 +426,9 @@ impl<S: VisionScreen, E: OcrEngine> AppDriver for VisionAppDriver<S, E> {
             .map_err(|e| DriverError::Uia(format!("vision: serializing scene: {e}")))
     }
 }
+
+// These tests live in `tests/unit/vision/app_driver.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/vision/app_driver.rs"]
+mod tests;
