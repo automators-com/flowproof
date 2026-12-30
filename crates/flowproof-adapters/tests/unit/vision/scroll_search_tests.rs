@@ -1,9 +1,9 @@
-//! Unit tests for `src/vision.rs`. Compiled as that file's `scroll_search_tests` module
+//! Unit tests for `src/vision/app_driver.rs`. Compiled as that file's `scroll_search_tests` module
 //! (see the `#[path]` there), not as an integration test: nothing in
 //! `tests/unit/` is a test target of its own.
 
-use super::fake::FakeScreen;
 use super::*;
+use crate::vision::fake::FakeScreen;
 
 /// OCR that reads the page index a frame was painted with.
 struct PagedOcr(Vec<Vec<OcrLine>>);
