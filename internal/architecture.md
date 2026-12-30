@@ -121,7 +121,7 @@ got stuck on.
 |---|---|---|---|
 | `web` | `WebAppDriver`: headless Chromium over the DevTools protocol | `flowproof-adapters/src/web.rs` and `web/` | everywhere |
 | `sap` | `SapAppDriver`: SAP GUI Scripting over COM | `flowproof-adapters/src/sap_com.rs` | Windows |
-| `vision` | `VisionAppDriver`: pixels and OCR, for Citrix and RDP | `flowproof-adapters/src/vision.rs` | Windows |
+| `vision` | `VisionAppDriver`: pixels and OCR, for Citrix and RDP | `flowproof-adapters/src/vision.rs` and `vision/` | Windows |
 | `windows`, or any other id | `UiaAppDriver`: UI Automation | `flowproof-driver/src/app/windows_impl.rs` | Windows |
 | `api` | `NoOpDriver`: no UI, out-of-band checks only | `flowproof-driver/src/app/noop.rs` | everywhere |
 | several at once | `SurfaceRegistry` routes each step to its surface | `flowproof-driver/src/surface.rs` | as its surfaces |
@@ -155,6 +155,7 @@ are tied together.
 | How an action is performed while recording | `flowproof-agent/src/recorder.rs` |
 | How a step is found or checked during a run | `flowproof-replay/src/lib.rs` |
 | How one kind of app is driven | its file under Drivers above |
+| How the vision driver finds, reads or clicks something on screen | `flowproof-adapters/src/vision/look.rs` and `matching.rs` (finding), `read.rs` (reading), `act.rs` (where an action lands), `app_driver.rs` (each step's action) |
 | A field in the trace | `flowproof-trace/src/format.rs`, with `docs/trace-format.md` and `crates/flowproof-trace/schema/` in the same commit |
 | A command or a flag | `flowproof-cli/src/args.rs` (the definition), `lib.rs` (which function it calls), then the command's own file |
 | What a run writes to disk | `flowproof-replay/src/report.rs`, `runrecord.rs` |
