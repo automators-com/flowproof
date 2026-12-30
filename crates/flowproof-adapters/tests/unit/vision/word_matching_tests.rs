@@ -1,4 +1,4 @@
-//! Unit tests for `src/vision.rs`. Compiled as that file's `word_matching_tests` module
+//! Unit tests for `src/vision/look.rs`. Compiled as that file's `word_matching_tests` module
 //! (see the `#[path]` there), not as an integration test: nothing in
 //! `tests/unit/` is a test target of its own.
 

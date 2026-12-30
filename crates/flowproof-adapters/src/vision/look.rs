@@ -404,3 +404,9 @@ impl<S: VisionScreen, E: OcrEngine> VisionAppDriver<S, E> {
 #[cfg(test)]
 #[path = "../../tests/unit/vision/look.rs"]
 mod tests;
+
+// These tests live in `tests/unit/vision/word_matching_tests.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/vision/word_matching_tests.rs"]
+mod word_matching_tests;
