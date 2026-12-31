@@ -290,29 +290,8 @@ impl VisionAppDriver<native::NativeScreen, AutoOcr> {
 /// the REAL `OcrsEngine` for end-to-end OCR coverage).
 pub mod fake;
 
-// These tests live in `tests/unit/vision/model_source_tests.rs`. They are still this module's child,
-// so they reach its private items through `super`.
-#[cfg(test)]
-#[path = "../tests/unit/vision/model_source_tests.rs"]
-mod model_source_tests;
-
-// These tests live in `tests/unit/vision/tests.rs`. They are still this module's child,
-// so they reach its private items through `super`.
+// `tests/unit/vision/tests.rs` holds the helpers the unit tests share and the tests of
+// this file's own functions; the other tests sit beside each file under `vision/`.
 #[cfg(test)]
 #[path = "../tests/unit/vision/tests.rs"]
 mod tests;
-
-/// Plan 15, finding 7: a target below the fold. Each fake frame is one
-/// scroll position, and its OCR is chosen by the frame itself, so the
-/// driver only ever learns what is on screen by scrolling to it.
-// These tests live in `tests/unit/vision/scroll_search_tests.rs`. They are still this module's child,
-// so they reach its private items through `super`.
-#[cfg(test)]
-#[path = "../tests/unit/vision/scroll_search_tests.rs"]
-mod scroll_search_tests;
-
-// These tests live in `tests/unit/vision/word_matching_tests.rs`. They are still this module's child,
-// so they reach its private items through `super`.
-#[cfg(test)]
-#[path = "../tests/unit/vision/word_matching_tests.rs"]
-mod word_matching_tests;

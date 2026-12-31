@@ -280,3 +280,9 @@ impl<S: VisionScreen, E: OcrEngine> VisionAppDriver<S, E> {
         text
     }
 }
+
+// These tests live in `tests/unit/vision/read.rs`. They are still this module's child,
+// so they reach its private items through `super`.
+#[cfg(test)]
+#[path = "../../tests/unit/vision/read.rs"]
+mod tests;

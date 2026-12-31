@@ -1,4 +1,4 @@
-//! Unit tests for `src/vision.rs`. Compiled as that file's `model_source_tests` module
+//! Unit tests for `src/vision/ocrs_engine.rs`. Compiled as that file's `model_source_tests` module
 //! (see the `#[path]` there), not as an integration test: nothing in
 //! `tests/unit/` is a test target of its own.
 
